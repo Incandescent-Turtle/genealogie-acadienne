@@ -27,20 +27,32 @@ on compare les ENSEMBLES de prénoms (alias « dit ... » compris). Ça retrouve
 
 from __future__ import annotations
 
+import re
 import unicodedata
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import pandas as pd
 
 
+# Lettres et ligatures que NFKD ne décompose pas : on les ramène à des lettres simples.
+REPLIS_LETTRES = str.maketrans({
+    "œ": "oe", "æ": "ae", "ø": "o", "ß": "ss", "ł": "l", "đ": "d", "ð": "d",
+    "ı": "i", "þ": "th", "ħ": "h", "ŧ": "t",
+})
+
+
 def normaliser(texte: str | None) -> str:
-    """Minuscules, sans accents ni ponctuation, espaces compactés."""
+    """Minuscules, sans accents ni ponctuation, espaces compactés.
+
+    Les ligatures et lettres barrées sont repliées (« Cœur » -> « coeur »).
+    """
     if texte is None:
         return ""
     texte = unicodedata.normalize("NFKD", str(texte))
     texte = "".join(c for c in texte if not unicodedata.combining(c))
-    texte = texte.lower()
+    texte = texte.lower().translate(REPLIS_LETTRES)
     texte = "".join(c if c.isalnum() or c.isspace() else " " for c in texte)
     return " ".join(texte.split())
 
@@ -81,6 +93,163 @@ def trouver_noms_partages(
 # « rose » mais pas « dit »/« dite ») et le connecteur « ou » (« dit X ou Y »).
 MARQUEURS_ALIAS = {"dit", "dite", "dits", "dites"}
 CONNECTEURS_ALIAS = {"ou"}
+# « dit aussi X », « dite soit X ou Y » : ces mots ne font pas partie de l'alias.
+MOTS_VIDES_ALIAS = {"aussi", "soit"}
+
+# Valeurs mises à la place d'un nom inconnu (« ? SANS NOM », « @N.N. », « anonyme »...) :
+# ce sont des données manquantes, jamais un prénom ni un nom de famille.
+MOTS_INCONNU = {"sans", "nom", "nn", "unknown", "inconnu", "inconnue", "anonyme",
+                "anonymous", "unk"}
+
+# Numéraux : chiffres et ordinaux (1er, 2nd, #2) et chiffres romains en MAJUSCULES
+# (« Charles II »), qui ne sont pas des prénoms. Écartés, non conservés.
+RE_NUMERAUX = re.compile(r"(?<!\w)#?\s?\d[^\W_]*|(?<!\w)(?:II|III|IV|VI|VII|VIII|IX|XI|XII)(?!\w)")
+
+# « née X », « veuve X », « wid. X » : le nom qui suit est un nom de famille de plus.
+_ETAT = r"(?:née?|nee|veuve|vve|widow|wid)"
+RE_ETAT = re.compile(rf"(?<!\w){_ETAT}(?!\w)\.?[\s:]*([^()]*?)(?=\s+dites?\b|\(|$)", re.IGNORECASE)
+RE_ETAT_PARENTHESE = re.compile(rf"(?<!\w)({_ETAT}\.?)\s*\(([^)]*)\)?", re.IGNORECASE)
+
+RE_PARENTHESE = re.compile(r"\(([^)]*)(?:\)|$)")
+RE_A = re.compile(r"(?<!\w)à(?!\w)", re.IGNORECASE)
+# Titres et préfixes (« Dr Jean Faux », « Père Jean », « Capt. Faux », « (Soeur Ursule) ») :
+# retirés des prénoms, alias et clés, et non conservés. Règle prudente, selon l'ambiguïté :
+#   - TITRES : sans ambiguïté, retirés partout dans le nom ;
+#   - TITRES_DEBUT : seulement comme PREMIER mot du nom, car ailleurs ce sont autre chose :
+#     « père » après le nom est le suffixe « le père » (voir SUFFIXES), « sr » est alors
+#     « senior », « mere »/« fr » ne se distinguent pas d'un nom ou d'un prénom.
+# « Saint » / « Sainte » ne sont JAMAIS retirés (noms religieux, noms de lieux).
+TITRES = {"dr", "docteur", "doctor", "rev", "reverend", "abbe", "frere", "soeur", "sister",
+          "brother", "father", "mme", "mlle", "mr", "mrs", "miss", "madame", "monsieur",
+          "capt", "captain", "capitaine", "col", "colonel", "sieur", "sgt", "lt", "hon",
+          "judge", "cure", "mgr", "seigneur"}
+TITRES_DEBUT = {"pere", "mere", "sr", "fr"}
+
+# Parenthèses qu'on laisse dans le corps (au lieu d'en faire des variantes) : suffixes
+# (Jr, Sr, aîné, cadet...) et titres.
+MOTS_RESERVES = {"jr", "sr", "junior", "senior", "fils", "pere", "aine", "jeune", "cadet"} \
+    | TITRES | TITRES_DEBUT
+
+# Mots qui arrêtent un maillon de la chaîne « à » (pas un prénom) : « à Jean le jeune »,
+# « à Marc de la Pointe », « à Pierre dit Nanna ».
+MOTS_FIN_MAILLON = {"au", "aux", "a", "de", "du", "des", "la", "le", "les", "l", "d", "et",
+                    "ou", "en", "chez", "of", "the", "soit", "aussi"} | MARQUEURS_ALIAS
+MAX_MOTS_MAILLON = 3  # « Jean Emmanuel » : un prénom composé, pas une phrase
+
+
+def _separer_ascendance(texte: str) -> tuple[str, tuple[str, ...]]:
+    """Sépare la chaîne patronymique « X à Y à Z » du reste du nom (texte brut).
+
+    Renvoie (texte sans la chaîne, segments qui suivent un « à »). La chaîne peut être
+    entre parenthèses (« Pierre Doucet (à Jean) »), au milieu (« Germain (à Joseph)
+    LeBlanc ») ou à la fin (« Marc LeBlanc à Benjamin à Luc »). Dans une parenthèse, ce
+    qui précède le « à » reste (« (dit Sylvain à Michel) » -> « (dit Sylvain) »).
+    """
+    segments: list[str] = []
+
+    def parenthese(m: re.Match) -> str:
+        contenu = m.group(1)
+        a = RE_A.search(contenu)
+        if not a:
+            return m.group(0)
+        segments.append(contenu[a.end():])
+        avant = contenu[:a.start()].strip()
+        return f"({avant})" if avant else " "
+
+    texte = RE_PARENTHESE.sub(parenthese, texte)
+    a = RE_A.search(texte)
+    if a:
+        segments.append(texte[a.end():])
+        texte = texte[:a.start()]
+    return texte, tuple(segments)
+
+
+@lru_cache(maxsize=100_000)
+def _maillons(texte: str, surn_norm: str) -> tuple[str, ...]:
+    """Prénoms de la chaîne « à », père d'abord, normalisés (voir `prenoms_ascendants`)."""
+    surn = set(normaliser(surn_norm).split())
+    maillons: list[str] = []
+    for segment in _separer_ascendance(RE_NUMERAUX.sub(" ", texte))[1]:
+        for morceau in RE_A.split(re.sub(r"\([^)]*\)?", " ", segment)):
+            mots: list[str] = []
+            for mot in normaliser(morceau).split():
+                if len(mot) < 2 or mot in MOTS_FIN_MAILLON or mot in surn \
+                        or len(mots) >= MAX_MOTS_MAILLON:
+                    break
+                mots.append(mot)
+            if not mots:
+                return tuple(maillons)  # maillon illisible : la suite n'est pas fiable
+            maillons.append(" ".join(mots))
+    return tuple(maillons)
+
+
+def prenoms_ascendants(nom_complet: str | None, nom_famille: str | None = "") -> tuple[str, ...]:
+    """Chaîne patronymique acadienne « X à Y à Z » : prénoms du père, puis du grand-père...
+
+    « Pierre Doucet (à Jean) » -> ("jean",) ; « Marc LeBlanc à Benjamin à Luc » ->
+    ("benjamin", "luc"). Ce sont des indices sur le PÈRE et le GRAND-PÈRE de la personne
+    (pas sur elle) : ils ne servent ni de prénom ni de clé de blocage, mais pourront servir
+    de preuve dans la comparaison de deux personnes.
+
+    Règle prudente : un maillon s'arrête au premier mot qui n'est pas un prénom possible
+    (« le », « de », « dit »..., le nom de famille, un chiffre) ; un maillon vide arrête la
+    chaîne. Les noms de lieux (« dit Jacques à Creek ») ne peuvent pas être reconnus sans
+    liste de prénoms et passent donc (rares : voir l'investigation).
+    """
+    return _maillons(nom_complet or "", nom_famille or "")
+
+
+@lru_cache(maxsize=100_000)
+def _decomposer(texte: str | None) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+    """Découpe un nom en (corps normalisé, variantes entre parenthèses, noms « née/veuve »).
+
+    - le corps garde prénoms, nom de famille et alias « dit » ; il ne garde ni les
+      parenthèses de variantes, ni les numéraux, ni les clauses « née X » / « veuve X » ;
+    - une variante est un mot ou nom entre parenthèses (« Johnson (Jeanson) » -> « jeanson »),
+      séparée aux virgules et à « ou » ; elle sert de prénom ET de nom de famille de plus ;
+    - les titres (voir `TITRES`) sont retirés ;
+    - la chaîne « à Y à Z » (père, grand-père) est retirée : voir `prenoms_ascendants` ;
+    - « (dit X) », suffixes et titres restent dans le corps, comme avant.
+    """
+    texte = _separer_ascendance(RE_NUMERAUX.sub(" ", texte or ""))[0]
+    texte = RE_ETAT_PARENTHESE.sub(r"\1 \2 ", texte)  # « née (Muise) » -> « née Muise »
+    variantes: list[str] = []
+    autres: list[str] = []
+
+    def parenthese(m: re.Match) -> str:
+        contenu = m.group(1)
+        etat = RE_ETAT.match(contenu)
+        if etat:
+            autres.append(etat.group(1))
+            return " "
+        mots = set(normaliser(contenu).split())
+        if mots & (MARQUEURS_ALIAS | MOTS_RESERVES):
+            return f" {contenu} "
+        for partie in re.split(r"[,;/]|\bou\b|\bor\b", contenu, flags=re.IGNORECASE):
+            partie = normaliser(partie)
+            if len(partie) > 1:
+                variantes.append(partie)
+        return " "
+
+    texte = RE_PARENTHESE.sub(parenthese, texte)
+    autres += RE_ETAT.findall(texte)
+    texte = RE_ETAT.sub(" ", texte)
+    autres_norm = tuple(a for a in (normaliser(x) for x in autres) if len(a) > 1)
+    mots = normaliser(texte).split()
+    mots = [m for i, m in enumerate(mots)
+            if m not in TITRES and not (i == 0 and len(mots) > 1 and m in TITRES_DEBUT)]
+    return " ".join(mots), tuple(variantes), autres_norm
+
+
+def mots_nom(texte: str | None) -> list[str]:
+    """Mots normalisés d'un nom, sans parenthèses de variantes ni numéraux."""
+    return [m for m in _decomposer(texte)[0].split() if not any(c.isdigit() for c in m)]
+
+
+def est_inconnu(texte: str | None) -> bool:
+    """Vrai pour un nom manquant : vide, « ? SANS NOM », « @N.N. », « anonyme »..."""
+    mots = mots_nom(texte)
+    return all(len(m) == 1 or m in MOTS_INCONNU for m in mots)
 
 
 def alias_dit(nom_complet: str | None) -> list[str]:
@@ -90,8 +259,9 @@ def alias_dit(nom_complet: str | None) -> list[str]:
       « Jean Doucet dit Laverdure »          -> ["laverdure"]
       « Marie Bourgeois dite Clarisse ou Rose » -> ["clarisse", "rose"]
       « Pierre Babin dit La Grange »         -> ["la grange"]
+      « Jean Hubert dit aussi Jack »         -> ["jack"]
     """
-    mots = normaliser(nom_complet).split()
+    mots = mots_nom(nom_complet)
     alias: list[str] = []
     courant: list[str] | None = None
     for mot in mots:
@@ -99,11 +269,37 @@ def alias_dit(nom_complet: str | None) -> list[str]:
             if courant:
                 alias.append(" ".join(courant))
             courant = []
-        elif courant is not None:
+        elif courant is not None and (courant or mot not in MOTS_VIDES_ALIAS):
             courant.append(mot)
     if courant:
         alias.append(" ".join(courant))
     return alias
+
+
+# Suffixes de génération : mot normalisé -> forme normalisée. Jr/Junior/Sr/Senior sont
+# unifiés ; les formes françaises restent telles quelles.
+SUFFIXES = {"jr": "junior", "junior": "junior", "younger": "junior",
+            "sr": "senior", "senior": "senior", "elder": "senior",
+            "fils": "fils", "pere": "pere", "aine": "aine", "jeune": "jeune", "cadet": "cadet"}
+# Pour la comparaison : le suffixe dit si la personne est le plus jeune ou le plus âgé
+# des deux homonymes (aîné ~ senior ; jeune, cadet, fils ~ junior).
+ROLE_SUFFIXE = {"junior": "junior", "fils": "junior", "jeune": "junior", "cadet": "junior",
+                "senior": "senior", "pere": "senior", "aine": "senior"}
+
+
+def suffixe_nom(nom_complet: str | None, nom_famille: str | None = "") -> str:
+    """Suffixe de génération du nom, normalisé (« Pierre Faux Jr. » -> « junior »), sinon « ».
+
+    Voir `SUFFIXES`. Ignorés : le premier mot (« Junior Faux » est un prénom, « Père Jean »
+    un titre) et les mots du nom de famille (« Le Jeune »). Pour le blocage ces mots restent
+    des prénoms / alias comme avant (« dit Cadet » reste un alias) ; ce champ sert à la
+    comparaison. `ROLE_SUFFIXE` donne le rôle (junior ou senior).
+    """
+    surn = set(mots_nom(nom_famille))
+    for mot in mots_nom(nom_complet)[1:]:
+        if mot in SUFFIXES and mot not in surn:
+            return SUFFIXES[mot]
+    return ""
 
 
 def tokens_prenoms(nom_complet: str | None, surn_norm: str) -> frozenset[str]:
@@ -114,15 +310,21 @@ def tokens_prenoms(nom_complet: str | None, surn_norm: str) -> frozenset[str]:
     - on enlève les marqueurs d'alias (« dit », « dite »...) et « ou », mais on
       garde l'alias lui-même (« clarisse ») ;
     - on enlève les fragments d'une seule lettre issus des élisions
-      (d'Azy -> « d », l'aîné -> « l »).
+      (d'Azy -> « d », l'aîné -> « l ») et les mots d'un nom inconnu (« anonyme ») ;
+    - les mots entre parenthèses sont gardés (« François (Francis) » -> francois, francis).
 
     Exemple : ("Marie Bourgeois dite Rose", "bourgeois") -> {"marie", "rose"}
     """
-    surn = set(normaliser(surn_norm).split())
+    surn = set(_decomposer(surn_norm)[0].split())
+    mots = mots_nom(nom_complet)
+    for variante in _decomposer(nom_complet)[1]:
+        mots += variante.split()
     return frozenset(
-        mot for mot in normaliser(nom_complet).split()
+        mot for mot in mots
         if len(mot) > 1 and mot not in surn
         and mot not in MARQUEURS_ALIAS and mot not in CONNECTEURS_ALIAS
+        and mot not in MOTS_VIDES_ALIAS and mot not in MOTS_INCONNU
+        and not any(c.isdigit() for c in mot)
     )
 
 
