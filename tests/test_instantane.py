@@ -12,6 +12,8 @@ def test_aller_retour(tmp_path, famille):
     famille[0].dates = {"BIRT": "ABT 3 MAR 1700"}
     famille[0].lieux = {"BIRT": "Port-Royal, Acadie"}
     famille[1].noms_alternatifs = ["Marie Babin"]
+    famille[2].prenoms_ascendants = ("jean", "luc")
+    famille[3].suffixe = "junior"
     dossier = instantane.ecrire_instantane(famille, tmp_path / "snap", source="test", graine=1)
     assert sorted(instantane.lire_instantane(dossier), key=_cle) == sorted(famille, key=_cle)
     manifeste = instantane.lire_manifeste(dossier)
@@ -24,3 +26,13 @@ def test_aller_retour_synthetique(tmp_path):
     pop = generer_population(graine=3, n_fondateurs=4, n_generations=3, n_arbres=3)
     dossier = instantane.ecrire_instantane(pop.personnes, tmp_path, source="synthétique")
     assert sorted(instantane.lire_instantane(dossier), key=_cle) == sorted(pop.personnes, key=_cle)
+
+
+def test_ancien_instantane_sans_prenoms_ascendants(tmp_path, famille):
+    import pandas as pd
+
+    dossier = instantane.ecrire_instantane(famille, tmp_path / "snap", source="test")
+    fichier = dossier / instantane.FICHIER_PERSONNES
+    pd.read_parquet(fichier).drop(columns=["prenoms_ascendants", "suffixe"]).to_parquet(fichier, index=False)
+    lues = instantane.lire_instantane(dossier)
+    assert len(lues) == 6 and all(p.prenoms_ascendants == () and p.suffixe == "" for p in lues)

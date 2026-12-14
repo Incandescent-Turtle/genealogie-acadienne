@@ -33,7 +33,7 @@ import pandas as pd
 
 from ..commun.gedcom import Evenement, evenements_gedcom
 from ..commun.modele import Faits, Mariage, Personne, Proche
-from ..commun.noms import normaliser
+from ..commun.noms import normaliser, prenoms_ascendants, suffixe_nom
 from .db import run_query, t
 
 if TYPE_CHECKING:
@@ -402,6 +402,8 @@ def _charger_arbre(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict[
             prenoms=prenoms,
             nom_famille=nom_famille,
             noms_alternatifs=_noms_alternatifs(nom, tous_noms.get(xref, [])),
+            prenoms_ascendants=prenoms_ascendants(nom, nom_famille),
+            suffixe=suffixe_nom(nom, nom_famille),
             dates={f: e["date"] for f, e in evenements.get(xref, {}).items() if e["date"]},
             lieux={f: e["lieu"] for f, e in evenements.get(xref, {}).items() if e["lieu"]},
         )

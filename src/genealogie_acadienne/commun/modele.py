@@ -58,6 +58,15 @@ class Personne:
     `faits` donne l'année de chaque fait ; `dates` (texte GEDCOM tel quel,
     ex. « ABT 12 MAR 1745 ») et `lieux` donnent la date complète et le lieu,
     pour les mêmes faits, quand ils sont connus.
+
+    `prenoms_ascendants` : prénoms normalisés du père, puis du grand-père..., tirés de la
+    chaîne patronymique acadienne du nom (« Pierre Doucet (à Jean) » -> ("jean",)). C'est
+    un indice sur le père et le grand-père, pas sur la personne : pour la comparaison
+    (plus tard), pas pour le blocage.
+
+    `suffixe` : suffixe de génération normalisé du nom (« junior », « senior », « fils »,
+    « pere », « aine », « jeune », « cadet »), vide s'il n'y en a pas (voir
+    `noms.suffixe_nom`). Pour la comparaison ; le blocage garde ces mots comme prénoms/alias.
     """
     tree_id: int
     person_id: str
@@ -74,6 +83,8 @@ class Personne:
     noms_alternatifs: list[str] = field(default_factory=list)
     dates: dict[str, str | None] = field(default_factory=dict)
     lieux: dict[str, str | None] = field(default_factory=dict)
+    prenoms_ascendants: tuple[str, ...] = ()
+    suffixe: str = ""
 
     def __str__(self):
         return (f"{self.nom_complet} (arbre {self.tree_id}, id {self.person_id})")

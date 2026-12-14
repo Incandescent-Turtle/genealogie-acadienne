@@ -58,6 +58,8 @@ def personnes_en_table(personnes: Iterable[Personne]) -> pd.DataFrame:
         ligne["autres_faits"] = json.dumps(autres, ensure_ascii=False) if autres else None
         for c in LISTES:
             ligne[c] = json.dumps(getattr(p, c), ensure_ascii=False)
+        ligne["suffixe"] = p.suffixe
+        ligne["prenoms_ascendants"] = json.dumps(p.prenoms_ascendants, ensure_ascii=False)
         lignes.append(ligne)
     df = pd.DataFrame(lignes)
     if df.empty:
@@ -89,6 +91,9 @@ def table_en_personnes(df: pd.DataFrame) -> list[Personne]:
             nom_famille=_ou_none(r.get("nom_famille")) or "",
             dates={f: r[f"date_{f}"] for f in FAITS if _ou_none(r.get(f"date_{f}"))},
             lieux={f: r[f"lieu_{f}"] for f in FAITS if _ou_none(r.get(f"lieu_{f}"))},
+            # colonnes absentes des anciens instantanés : vides
+            suffixe=_ou_none(r.get("suffixe")) or "",
+            prenoms_ascendants=tuple(json.loads(r.get("prenoms_ascendants") or "[]")),
             **{c: json.loads(r[c]) if _ou_none(r.get(c)) else [] for c in LISTES},
         ))
     return personnes
