@@ -27,6 +27,7 @@ CREATE TABLE wt_link (l_file INTEGER, l_from TEXT, l_type TEXT, l_to TEXT);
 CREATE TABLE wt_dates (d_file INTEGER, d_gid TEXT, d_fact TEXT, d_year INTEGER,
                        d_mon INTEGER, d_day INTEGER, d_julianday1 INTEGER);
 CREATE TABLE wt_places (p_id INTEGER, p_file INTEGER, p_place TEXT);
+CREATE TABLE wt_sources (s_id TEXT, s_file INTEGER, s_name TEXT, s_gedcom TEXT);
 """
 
 INDIVIDUS = [

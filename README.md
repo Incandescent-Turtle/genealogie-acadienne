@@ -134,7 +134,7 @@ vont dans un seul sens : `commun` ← `donnees` ← `pipeline`.
 | `pipeline/trouver_erreurs.py`      | Repère les erreurs de saisie (dates impossibles, etc.). Lecture seule.                        |
 | `pipeline/exporter_sql.py`         | Convertit un dump `.sql` en fichiers Parquet (`genealogie-export-sql`).                       |
 | `tests/`                           | Tests `pytest` (aucune base de données nécessaire).                                           |
-| `documents/`                       | Notes et questions de travail.                                                                |
+| `documents/`                       | Notes et questions de travail. [`problemes_donnees.md`](documents/problemes_donnees.md) : catalogue des problèmes des données (chiffres, vérification, correction). |
 | `rapports/`                        | Sorties générées par les scripts.                                                             |
 
 
