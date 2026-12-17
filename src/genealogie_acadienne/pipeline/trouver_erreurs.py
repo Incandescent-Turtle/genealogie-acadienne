@@ -717,6 +717,7 @@ def _lieux_nettoyes(conn):
     et un exemple (arbre, id)."""
     def calculer():
         ev = _lieux(conn)[["tree_id", "record_id", "lieu"]].copy()
+        ev = ev[~ev["tree_id"].isin(_arbres_ecartes(conn))]      # les copies compteraient deux fois
         ev["lieu"] = ev["lieu"].map(nettoyer_lieu)
         ev = ev.dropna(subset=["lieu"])
         g = ev.groupby("lieu").agg(n=("lieu", "size"), tree_id=("tree_id", "first"),
@@ -780,6 +781,7 @@ def lieux_anglais_et_francais(conn):
     """Paires de lieux anglais / français connues (`PAIRES_ANGLAIS_FRANCAIS`) : combien d'événements
     utilisent chaque forme (information : pas de table d'alias)."""
     ev = _lieux(conn)[["tree_id", "record_id", "lieu"]].copy()
+    ev = ev[~ev["tree_id"].isin(_arbres_ecartes(conn))]
     ev["lieu"] = ev["lieu"].map(nettoyer_lieu)
     comp = ev.dropna().assign(c=lambda d: d["lieu"].str.split(",")).explode("c")
     comp["c"] = comp["c"].str.strip().map(_sans_accents)
