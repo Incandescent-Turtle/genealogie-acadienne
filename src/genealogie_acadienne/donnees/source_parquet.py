@@ -76,15 +76,17 @@ def connexion_parquet(
 
 
 @contextmanager
-def ouvrir_connexion(parquet: str | Path | None = None) -> Iterator[Connexion]:
+def ouvrir_connexion(
+    parquet: str | Path | None = None, tables: Sequence[str] = TABLES_PAR_DEFAUT
+) -> Iterator[Connexion]:
     """Connexion fermée à la sortie du `with` : l'export Parquet `parquet` (copie en
-    mémoire), ou sans `parquet` la base MariaDB des variables d'environnement / `.env`.
+    mémoire, avec les `tables` données), ou sans `parquet` la base MariaDB des variables d'environnement / `.env`.
 
         with ouvrir_connexion(args.parquet) as conn:
             personnes = charger_groupe(conn, gens)
     """
     if parquet is not None:
-        conn: Connexion = connexion_parquet(parquet)
+        conn: Connexion = connexion_parquet(parquet, tables)
     else:
         load_env_file(override=True)
         conn = get_connection()

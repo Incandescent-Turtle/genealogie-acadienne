@@ -1,0 +1,145 @@
+"""Les vérifications de `trouver_erreurs` sur une mini-base inventée (aucune vraie donnée).
+
+On part de `fausse_base` et on y ajoute, un par un, des cas qui doivent être repérés."""
+
+from __future__ import annotations
+
+import fausse_base
+import pytest
+
+from genealogie_acadienne.pipeline import trouver_erreurs as te
+
+
+def _personne(conn, xref, sexe="M", givn="Paul", surn="Test", gedcom="", naissance=None,
+              famc=None, arbre=1):
+    conn.execute("INSERT INTO wt_individuals VALUES (?, ?, ?, ?)",
+                 (xref, arbre, sexe, f"0 @{xref}@ INDI\n1 NAME {givn} /{surn}/\n{gedcom}"))
+    conn.execute("INSERT INTO wt_name VALUES (?, ?, 0, 'NAME', ?, ?, ?)",
+                 (arbre, xref, f"{givn} /{surn}/", givn, surn))
+    if naissance:
+        fausse_base._date(conn, arbre, xref, "BIRT", naissance)
+    if famc:
+        conn.execute("INSERT INTO wt_link VALUES (?, ?, 'FAMC', ?)", (arbre, xref, famc))
+        conn.execute("INSERT INTO wt_link VALUES (?, ?, 'CHIL', ?)", (arbre, famc, xref))
+
+
+def _famille(conn, fam, mari, epouse, arbre=1):
+    conn.execute("INSERT INTO wt_families VALUES (?, ?, ?, ?, ?)",
+                 (fam, arbre, mari, epouse, f"0 @{fam}@ FAM\n"))
+
+
+@pytest.fixture
+def conn():
+    c = fausse_base.creer()
+    # noms
+    _personne(c, "I10", givn="@P.N.", surn="@N.N.",
+              gedcom="1 BIRT\n2 DATE 12 MAR\n2 PLAC baptisé le 17 nov 1913, Meteghan\n"
+                     "1 DEAT\n2 DATE @#DJULIAN@ 3 MAR 1700\n")
+    _personne(c, "I11", givn="anonyme", gedcom="1 BIRT\n2 DATE 1700 OR 1701\n"
+                                               "2 PLAC ?, , , Meteghan\n")
+    # naissance seulement en EVEN, date mal tapée, lieu avec annotation sans année
+    _personne(c, "I12", gedcom="1 EVEN\n2 TYPE BirthIlleg\n2 DATE 1800\n"
+                               "1 BIRT\n2 DATE 12 OCR 1888\n")
+    _personne(c, "I13", sexe="F", givn="Zoé", gedcom="1 EVEN\n2 TYPE Stillborn\n2 DATE 1800\n"
+                                                    "1 BIRT\n2 PLAC âgé de 3 mois, Pubnico\n")
+    c.execute("DELETE FROM wt_individuals WHERE i_id = 'I13'")      # sans BIRT : seulement l'EVEN
+    _personne(c, "I13", sexe="F", givn="Zoé", gedcom="1 EVEN\n2 TYPE Stillborn\n2 DATE 1800\n")
+    # liens : mari = épouse, couple en double, conjoint de mauvais sexe
+    _famille(c, "F9", "I10", "I10")
+    _famille(c, "F10", "I1", "I2")           # même couple que F1
+    _famille(c, "F11", "I2", "I5")           # I2 est une femme : « mari » de sexe F ; deux femmes
+    # enfants incohérents dans F1 (I1 n. 1700, I2 n. 1705) et F2 (I5 n. 1730, décédée 1790)
+    _personne(c, "I20", famc="F1", naissance=1690)       # né avant son père
+    _personne(c, "I21", famc="F1", naissance=1790)       # mère de 85 ans, père de 90 ans
+    _personne(c, "I22", famc="F1", naissance=1710)       # père de 10 ans
+    _personne(c, "I23", famc="F2", naissance=1800)       # né après le décès de sa mère
+    # un enfant qui est aussi son propre parent
+    c.execute("INSERT INTO wt_link VALUES (1, 'I1', 'FAMC', 'F1')")
+    c.execute("INSERT INTO wt_link VALUES (1, 'F1', 'CHIL', 'I1')")
+    # deux fiches de même nom et même naissance
+    _personne(c, "I30", givn="Luc", surn="Dup", naissance=1900)
+    _personne(c, "I31", givn="Luc", surn="Dup", naissance=1900)
+    # baptême avant la naissance, inhumation avant le décès
+    fausse_base._date(c, 1, "I30", "BAPM", 1890)
+    fausse_base._date(c, 1, "I31", "DEAT", 1950)
+    fausse_base._date(c, 1, "I31", "BURI", 1940)
+    # arbre 2 : copie d'une partie (mêmes _UID)
+    for i in range(3):
+        c.execute("INSERT INTO wt_individuals VALUES (?, 2, 'M', ?)",
+                  (f"I{i}", f"0 @I{i}@ INDI\n1 _UID ABC{i}\n"))
+        c.execute("INSERT INTO wt_individuals VALUES (?, 1, 'M', ?)",
+                  (f"J{i}", f"0 @J{i}@ INDI\n1 _UID ABC{i}\n"))
+    c.execute("INSERT INTO wt_gedcom VALUES (2, 'COPIE')")
+    c.commit()
+    yield c
+    c.close()
+
+
+def _ids(df):
+    return set(df["record_id"])
+
+
+def test_noms(conn):
+    assert _ids(te.noms_famille_bouche_trou(conn)) == {"I10"}
+    assert _ids(te.prenoms_bouche_trou(conn)) == {"I10", "I7"}      # I7 : @P.N. dans la mini-base
+    assert _ids(te.prenoms_de_remplacement(conn)) == {"I11"}
+    assert _ids(te.memes_noms_et_naissance_dans_un_arbre(conn)) == {"I30"}
+
+
+def test_dates_illisibles(conn):
+    assert list(te.dates_alternatives(conn)["record_id"]) == ["I11"]
+    assert list(te.dates_julien(conn)["record_id"]) == ["I10"]
+    assert list(te.dates_sans_annee(conn)["record_id"]) == ["I10"]
+    assert list(te.dates_illisibles_autres(conn)["record_id"]) == ["I12"]
+
+
+def test_lieux(conn):
+    assert _ids(te.lieux_debutant_par_point_d_interrogation(conn)) == {"I11"}
+    assert _ids(te.lieux_avec_annotation(conn)) == {"I10"}
+    bapteme = te.bapteme_dans_lieu_de_naissance(conn)
+    assert list(bapteme["record_id"]) == ["I10"]
+    assert "17 NOV 1913" in bapteme["valeur"].iloc[0]
+
+
+def test_evenements(conn):
+    df = te.naissances_seulement_en_even(conn)
+    assert _ids(df) == {"I13"}               # I12 a un BIRT : écarté
+
+
+def test_familles(conn):
+    assert _ids(te.personne_son_propre_parent(conn)) == {"I1"}
+    assert _ids(te.mari_egal_epouse(conn)) == {"F9"}
+    assert _ids(te.couples_en_double(conn)) == {"F1"}
+    assert "F10" in te.couples_en_double(conn)["valeur"].iloc[0]
+    sexes = te.conjoint_de_sexe_inattendu(conn)
+    assert {"F11", "F9"} <= _ids(sexes)
+    assert _ids(te.couple_de_meme_sexe(conn)) == {"F9", "F11"}
+    assert _ids(te.famille_sans_mari(conn)) == {"F3"}
+    assert _ids(te.famille_sans_epouse(conn)) == set()
+
+
+def test_coherence_des_dates(conn):
+    assert _ids(te.enfant_ne_avant_un_parent(conn)) == {"I20", "I1"}   # I1 : son propre parent
+    assert _ids(te.parent_trop_jeune(conn)) >= {"I22"}
+    assert _ids(te.mere_trop_agee(conn)) == {"I21", "I23"}
+    assert _ids(te.pere_trop_age(conn)) == {"I21", "I23"}
+    assert _ids(te.enfant_ne_apres_deces_d_un_parent(conn)) == {"I23"}
+    assert _ids(te.bapteme_avant_naissance(conn)) == {"I30"}
+    assert _ids(te.inhumation_avant_deces(conn)) == {"I31"}
+
+
+def test_arbres_copies(conn):
+    df = te.arbres_copies(conn, seuil=3)
+    assert len(df) == 1 and "COPIE" in df["valeur"].iloc[0]
+    assert te.arbres_copies(conn, seuil=4).empty
+
+
+def test_executer_exclut_les_arbres_ignores(conn):
+    conn.execute("INSERT INTO wt_gedcom VALUES (3, 'MY_PROJECT')")
+    _personne(conn, "I40", givn="anonyme", arbre=3)
+    conn.commit()
+    verifs = [v for v in te.VERIFICATIONS if v[0] == "Prénoms de remplacement"]
+    sans = te.executer(conn, verifications=verifs, afficher=lambda *a: None)
+    avec = te.executer(conn, inclure_ignores=True, verifications=verifs, afficher=lambda *a: None)
+    assert _ids(sans["Prénoms de remplacement"]) == {"I11"}
+    assert _ids(avec["Prénoms de remplacement"]) == {"I11", "I40"}
