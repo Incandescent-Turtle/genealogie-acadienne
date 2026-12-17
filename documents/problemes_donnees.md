@@ -111,8 +111,8 @@ une personne par `(tree_id, person_id)` et ne se sert ni de `_UID` ni de `REFN`.
 
 `wt_name.n_type` vaut toujours `NAME` (pas de `_MARNM` ni `_AKA`) et seulement 41 personnes ont deux
 lignes de nom. Les autres noms (« dit », entre parenthèses) sont dans `n_full` : 10,3 % des noms ont un
-« dit », 5 % de ceux-ci en listent plusieurs (mesures de `DATASET_NOTES.md`). C'est géré par
-`noms_alternatifs` et `commun/variantes.py`, pas un problème de saisie.
+« dit », 5 % de ceux-ci en listent plusieurs (mesures de `DATASET_NOTES.md`). Ce n'est pas un
+problème de saisie : le chargeur et `commun/variantes.py` s'en occupent.
 
 ### 3.1 Nom de famille `@N.N.` (440) et prénom `@P.N.` (351)
 
@@ -166,8 +166,7 @@ gardés), 410 ne sont pas lues par `analyser_date` (`commun/dates.py`) :
 **Exemples.** `1700 OR 1701` ; `12 MAR` ; `@#DJULIAN@ 3 MAR 1700`.
 
 **Années impossibles (14).** Années hors de 1400..(année courante + 1), ou mois > 12 : 21, 19, 150,
-186, 196, 1014, 1363, 2906, 2935, 2937, 2940, 2964, 2977 (dans la table `dates`). Le plus souvent un
-chiffre de trop, ou un chiffre manquant.
+186, 196, 1014, 1363, 2906, 2935, 2937, 2940, 2964, 2977 (dans la table `dates`).
 
 **Vérifications :** *Années impossibles* (la table `dates`) et les quatre ci-dessus (le GEDCOM brut :
 les dates illisibles n'ont pas de ligne dans la table `dates`).
@@ -191,8 +190,7 @@ Des personnes qui n'ont pas de `BIRT` mais un `1 EVEN` dont le `TYPE` est `Birth
 ### 5.2 `EVEN` sans signification (122 009) (information)
 
 Restes du logiciel d'origine : `TYPE ChildParent` (55 173), `TYPE _FIL` avec `EVEN LEGITIMATE_CHILD`
-(47 332), `TYPE _UST` (19 504). Ce ne sont pas des événements. Un `EVEN` sur trois sur la base entière
-est dans ce cas ; il y a aussi des `EVEN` utiles (`Annulment`, `Common-law`).
+(47 332), `TYPE _UST` (19 504). Ce ne sont pas des événements. Il y a aussi des `EVEN` utiles (`Annulment`, `Common-law`).
 
 **Vérification :** *EVEN sans sens*. **Correction :** non corrigé : le chargeur ne lit que
 `FAITS_PERSONNE` (`donnees/personnes.py`) et ignore les `EVEN`.
@@ -245,7 +243,7 @@ Pour 3 personnes, le baptême ainsi lu est plus d'un an avant la naissance enreg
 ### 6.4 Lieux de la table `places` qui ressemblent à des dates (2 330) ou ont des chiffres (1 240)
 
 `wt_places.p_place` ne contient que des composantes de lieux (pas les `PLAC` complets). Un lieu comme
-« Grand-Pré 1755 » ou « Pubnico 2 » y est une erreur de saisie.
+comme « Grand-Pré 1755 » y est une erreur de saisie.
 
 **Vérifications :** *Lieux ~ dates*, *Lieux ~ chiffres*. **Correction :** non corrigé : le chargeur lit
 les `PLAC` du GEDCOM, pas cette table.
@@ -265,8 +263,8 @@ Au plus un `FAMC` par personne ; `PEDI` vaut `birth` sauf 9 `adopted`. Sur 58 05
 | Famille sans mari / sans épouse (information) | 401 / 1 854 | Famille sans mari / Famille sans épouse |
 | Famille de plus de 15 enfants | 86 | Famille > 15 enfants |
 
-La première étude comptait 9 « mari = épouse » et 10 « couples en double » : c'était les 9 familles
-sans conjoint du tout, dont les deux champs sont vides. Une fois ces familles écartées, il n'en reste
+La première étude comptait 9 « mari = épouse » et 10 « couples en double » : il s'agissait probablement des 9 familles
+sans conjoint du tout, dont les deux champs sont vides (le script ne les compte plus). Une fois ces familles écartées, il n'en reste
 aucun.
 
 **Corrections :** non corrigé : les erreurs de lien sont à signaler. Le chargeur lit les familles
@@ -291,14 +289,11 @@ Mesures sur les années (la naissance de chaque personne et celle de ses parents
 | Marié à moins de 12 ans (mariage avant la naissance compris) | 88 | Marié < 12 ans |
 
 Le compte des parents de moins de 15 ans, avec les enfants nés avant leur parent, serait de 126 (87
-de moins de 12 ans) : ces derniers sont comptés à part ci-dessus. Les mères de plus de 50 ans et les
-pères de plus de 70 ans sont souvent des confusions entre deux femmes (ou hommes) du même nom, ou une
-année fausse.
+de moins de 12 ans) : ces derniers sont comptés à part ci-dessus.
 
 **Exemple.** `enfant n. 1690, mari I1 n. 1700`.
 
-**Correction :** non corrigé : on ne devine pas quelle date est fausse. À signaler au Centre acadien ;
-la comparaison de personnes (`commun/comparaison.py`) tolère déjà des écarts de dates.
+**Correction :** non corrigé : on ne devine pas quelle date est fausse. À signaler au Centre acadien .
 
 ## 9. Sources
 
