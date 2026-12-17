@@ -55,3 +55,47 @@ def test_annotations_deces_et_sepulture():
 def test_baptist_est_un_lieu():
     assert nettoyer_lieu("Baptist Cemetery, Digby") == "Baptist Cemetery, Digby"
     assert nettoyer_lieu("bap. le 4 août 1829 - 9 mois, Valbidon") == "Valbidon"
+
+
+from genealogie_acadienne.commun.lieux import analyser_lieu, date_bapteme
+
+
+@pytest.mark.parametrize("texte, date", [
+    ("baptisé le 17 nov 1913, Valbidon, Test", "17 NOV 1913"),
+    ("baptsée le 1er août 1892, Valbidon", "1 AUG 1892"),
+    ("bsptisé le 3 fév. 1900", "3 FEB 1900"),
+    ("baptsié le 9 déc 1850", "9 DEC 1850"),
+    ("baptisée le 5 janv. 1860, âgée de 4 jours, Valbidon", "5 JAN 1860"),
+    ("baptisé le 2 juillet 1871", "2 JUL 1871"),
+    ("baptisé le 2 juin 1871", "2 JUN 1871"),
+    ("baptisé le 9 sept 1871", "9 SEP 1871"),
+    ("baptisé le mars 1801, Valbidon", "MAR 1801"),
+    ("baptisé le 1913, Valbidon", "1913"),
+    ("baptisé le 9 jan, 1892, Valbidon", "9 JAN 1892"),
+    ("baptisé le 22 nov. 1767 - 8 ans, Valbidon", "22 NOV 1767"),
+])
+def test_date_bapteme_recuperee(texte, date):
+    assert date_bapteme(texte) == date
+
+
+@pytest.mark.parametrize("texte", [
+    "baptisé le 16 août, né hier, Valbidon", "baptisé le même jour", "baptisé le 8 déc.",
+    "possiblement baptisée le 8 juillet 1900", "Baptist Cemetery, 1900", "Valbidon, 1900",
+    "né le 6 août 1884, Valbidon", None, "",
+])
+def test_date_bapteme_non_recuperee(texte):
+    assert date_bapteme(texte) is None
+
+
+def test_analyser_lieu():
+    assert analyser_lieu("baptisé le 17 nov 1913, Valbidon") == ("Valbidon", "17 NOV 1913")
+    assert analyser_lieu("Valbidon") == ("Valbidon", None)
+
+
+def test_residus_age_et_recensement():
+    assert nettoyer_lieu("8 mois et 27 jours, Valbidon, Test") == "Valbidon, Test"
+    assert nettoyer_lieu("24 jours au décès, Valbidon") == "Valbidon"
+    assert nettoyer_lieu('"age 2 months"') is None
+    assert nettoyer_lieu("avant le recensement de 1752") is None
+    assert nettoyer_lieu("Ville-Fictive, 14, Calvados") == "Ville-Fictive, 14, Calvados"
+    assert nettoyer_lieu("13 William street, Valbidon") == "13 William street, Valbidon"

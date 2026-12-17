@@ -34,7 +34,8 @@ import pandas as pd
 from ..commun.gedcom import Evenement, evenements_gedcom
 from ..commun.modele import Faits, Mariage, Personne, Proche
 from ..commun.noms import normaliser, prenoms_ascendants, suffixe_nom
-from ..commun.lieux import nettoyer_lieu
+from ..commun.dates import annee as annee_date
+from ..commun.lieux import date_bapteme, nettoyer_lieu
 from .db import run_query, t
 
 if TYPE_CHECKING:
@@ -388,6 +389,26 @@ def _charger_arbre(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict[
     def resoudre(role, xref):
         return [proches[x] for x in liens[role].get(xref, []) if x in proches]
 
+    def bapteme_recupere(xref, dates_x):
+        """Date de baptême écrite dans le lieu de naissance, si aucun BAPM daté."""
+        if dates_x.get("BAPM") or faits.get(xref, {}).get("BAPM"):
+            return None
+        return date_bapteme(evenements.get(xref, {}).get("BIRT", {}).get("lieu"))
+
+    def dates_de(xref):
+        d = {f: e["date"] for f, e in evenements.get(xref, {}).items() if e["date"]}
+        recup = bapteme_recupere(xref, d)
+        if recup:
+            d["BAPM"] = recup
+        return d
+
+    def faits_de(xref, dates_x):
+        f = dict(faits.get(xref, {}))
+        if dates_x.get("BAPM") and not f.get("BAPM"):
+            f["BAPM"] = annee_date(dates_x["BAPM"])
+        return f
+
+    dates_tous = {x: dates_de(x) for x in base}
     return {
         xref: Personne(
             tree_id=tree_id,
@@ -395,7 +416,7 @@ def _charger_arbre(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict[
             nom_complet=nom,
             nom_norm=normaliser(nom),
             sexe=sexe,
-            faits=faits.get(xref, {}),
+            faits=faits_de(xref, dates_tous[xref]),
             mariages=mariages.get(xref, []),
             parents=resoudre("parents", xref),
             enfants=resoudre("enfants", xref),
@@ -405,7 +426,7 @@ def _charger_arbre(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict[
             noms_alternatifs=_noms_alternatifs(nom, tous_noms.get(xref, [])),
             prenoms_ascendants=prenoms_ascendants(nom, nom_famille),
             suffixe=suffixe_nom(nom, nom_famille),
-            dates={f: e["date"] for f, e in evenements.get(xref, {}).items() if e["date"]},
+            dates=dates_tous[xref],
             lieux={f: lieu for f, e in evenements.get(xref, {}).items() if (lieu := nettoyer_lieu(e["lieu"]))},
         )
         for xref, (nom, sexe, prenoms, nom_famille) in base.items()

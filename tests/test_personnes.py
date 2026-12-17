@@ -61,3 +61,33 @@ def test_dates_completes_et_lieux(gens):
     assert jean.dates == {"BIRT": "ABT 3 MAR 1700"}
     assert jean.lieux == {"BIRT": "Port-Royal, Acadie"}
     assert gens[(1, "I3")].dates == {} and gens[(1, "I3")].lieux == {}
+
+
+def _gens_avec_gedcom(modif, bapm_i6=None):
+    import fausse_base
+    conn = fausse_base.creer()
+    for xref, texte in modif.items():
+        conn.execute("UPDATE wt_individuals SET i_gedcom = i_gedcom || ? WHERE i_id = ?",
+                     (texte, xref))
+    if bapm_i6:
+        fausse_base._date(conn, 1, "I6", "BAPM", bapm_i6)
+    ids = [(1, x[0]) for x in fausse_base.INDIVIDUS]
+    return donnees_personnes.charger_groupe(conn, ids)
+
+
+def test_bapteme_recupere_du_lieu_de_naissance():
+    gens = _gens_avec_gedcom({
+        "I4": "1 BIRT\n2 PLAC baptisé le 17 nov 1913, Valbidon, Test",
+        "I5": "1 BIRT\n2 PLAC baptisée le mars 1801, Valbidon",
+        "I6": "1 BIRT\n2 PLAC baptisé le 5 mai 1752, Valbidon",
+        "I7": "1 BIRT\n2 PLAC baptisée le 16 août, Valbidon",
+    }, bapm_i6=1760)
+    i4 = gens[(1, "I4")]
+    assert i4.dates["BAPM"] == "17 NOV 1913" and i4.faits["BAPM"] == 1913
+    assert i4.lieux == {"BIRT": "Valbidon, Test"}
+    assert gens[(1, "I5")].dates["BAPM"] == "MAR 1801" and gens[(1, "I5")].faits["BAPM"] == 1801
+    # BAPM déjà daté : pas d'écrasement
+    assert gens[(1, "I6")].faits["BAPM"] == 1760 and "BAPM" not in gens[(1, "I6")].dates
+    # pas d'année : rien récupéré, mais le lieu est nettoyé
+    assert "BAPM" not in gens[(1, "I7")].dates and "BAPM" not in gens[(1, "I7")].faits
+    assert gens[(1, "I7")].lieux == {"BIRT": "Valbidon"}
