@@ -383,17 +383,23 @@ def _dates_illisibles(conn):
     return _memo(conn, "dates_illisibles", calculer)
 
 
-def _rapport_date(conn, masque, verification):
-    df = _dates_illisibles(conn)
+def _rapport_date(conn, masque, verification, toutes=False):
+    """`toutes` : chercher dans toutes les dates, pas seulement celles que le parseur refuse."""
+    if toutes:
+        df = _evenements(conn)
+        df = df[df["date"].notna()]
+    else:
+        df = _dates_illisibles(conn)
     df = df[masque(df["date"])].copy()
     df["valeur"] = df["date"] + "  [" + df["fait"] + "]"
     return _rapport(df, verification, "gedcom DATE", "date")
 
 
 def dates_alternatives(conn):
-    """Dates « A OR B » (deux dates possibles) : illisibles pour le parseur."""
+    """Dates « A OR B » (deux dates possibles). `analyser_date` les lit comme « environ » la
+    plus ancienne des deux ; on les signale quand même."""
     return _rapport_date(conn, lambda s: s.str.contains(r"\bOR\b", case=False, regex=True),
-                         "Date « A OR B »")
+                         "Date « A OR B »", toutes=True)
 
 
 def dates_julien(conn):

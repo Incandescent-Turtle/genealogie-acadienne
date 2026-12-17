@@ -20,8 +20,8 @@ Le fichier `erreurs_a_corriger.txt` donne le résumé, puis les cas (les 2 000 p
 vérification ; le résumé donne le total). Les lignes marquées « (information) » ne sont pas des
 erreurs de saisie mais des particularités à connaître.
 
-**Les noms des corrections.** Les corrections marquées « (branche `feat/lieux-propres`) » sont
-écrites en parallèle sur cette branche ; le nom indiqué est celui prévu.
+**Les comptes** décrivent la base brute, avant correction : la vérification trouve le problème
+même quand le chargeur le corrige.
 
 ## Résumé
 
@@ -29,21 +29,21 @@ erreurs de saisie mais des particularités à connaître.
 | --- | ---: | --- | --- |
 | Arbres copiés ou écrasés | 6 paires d'arbres | Arbres copiés | `ARBRES_IGNORES` (`donnees/noms.py`) |
 | `_UID`, `REFN`, soundex trompeurs | — | — | non corrigé : à ne pas utiliser |
-| Nom de famille `@N.N.` | 440 | Noms de famille @N.N. | `NOMS_INCONNUS` (branche `feat/lieux-propres`) |
-| Prénom `@P.N.` | 351 | Prénoms @P.N. | `NOMS_INCONNUS` (branche `feat/lieux-propres`) |
-| Prénom de remplacement (« anonyme »…) | 675 | Prénoms de remplacement | `PRENOMS_INCONNUS` (branche `feat/lieux-propres`) |
+| Nom de famille `@N.N.` | 440 | Noms de famille @N.N. | `NOMS_INCONNUS` |
+| Prénom `@P.N.` | 351 | Prénoms @P.N. | `NOMS_INCONNUS` |
+| Prénom de remplacement (« anonyme »…) | 675 | Prénoms de remplacement | `PRENOMS_INCONNUS` |
 | Noms avec chiffres | 16 | Noms ~ chiffres | non corrigé : erreur à signaler |
 | Même nom et même naissance dans un arbre | 872 groupes | Même nom + naissance | non corrigé : doublons à signaler |
-| Date « A OR B » | 309 | Dates A OR B | `analyser_date` (branche `feat/lieux-propres`) |
+| Date « A OR B » | 309 | Dates A OR B | `analyser_date` |
 | Date julienne | 7 | Dates juliennes | non corrigé : trop rare |
 | Jour et mois sans année | 79 | Dates sans année | non corrigé : pas de date utilisable |
 | Date illisible (faute de frappe) | 15 | Dates illisibles | non corrigé : erreur à signaler |
-| Année impossible | 14 | Années impossibles | `analyser_date` (branche `feat/lieux-propres`) |
-| Naissance en `EVEN` seulement | 264 | Naissance en EVEN | `EVEN_NAISSANCE` (branche `feat/lieux-propres`) |
+| Année impossible | 14 | Années impossibles | `analyser_date` |
+| Naissance en `EVEN` seulement | 264 | Naissance en EVEN | `EVEN_NAISSANCE` |
 | `EVEN` sans signification | 122 009 | EVEN sans sens | non corrigé : ignoré par le chargeur |
 | `EVEN` de type Note avec date ou lieu | 2 016 | EVEN Note | non corrigé : texte libre |
 | `DEAT` sans date | 120 839 | DEAT sans date | non corrigé : voulu (sens « décédé ») |
-| Lieu commençant par « ?, , , » | 21 702 | Lieux '?, , ,' | `nettoyer_lieu` (branche `feat/lieux-propres`) |
+| Lieu commençant par « ?, , , » | 21 702 | Lieux '?, , ,' | `nettoyer_lieu` |
 | Lieu avec annotation | 3 332 | Lieux annotés | `nettoyer_lieu` (`commun/lieux.py`) |
 | Date de baptême dans le lieu de naissance | 2 428 (1 760 récupérables) | Baptême dans lieu naissance | `date_bapteme` / `analyser_lieu` (`commun/lieux.py`), appliqué dans `donnees/personnes.py` |
 | Lieu qui ressemble à une date / contient des chiffres | 2 330 / 1 240 | Lieux ~ dates, Lieux ~ chiffres | non corrigé : table `places`, sans effet sur le chargeur |
@@ -123,18 +123,19 @@ le relevé précédent).
 
 **Exemple.** `@P.N. GAUDET` : prénom `@P.N.`, nom de famille GAUDET.
 
-**Vérifications :** *Noms de famille @N.N.*, *Prénoms @P.N.*. **Correction :** `NOMS_INCONNUS` (branche
-`feat/lieux-propres`) dans la construction des noms du chargeur. Attention : la constante actuelle de
-`donnees/personnes.py` (`{"@P.N.", "@N.M."}`) écrit `@N.M.`, alors que la base contient `@N.N.` ;
-`charger_personnes` (`donnees/noms.py`) a la même faute.
+**Vérifications :** *Noms de famille @N.N.*, *Prénoms @P.N.*. **Correction :** `NOMS_INCONNUS` (`commun/noms.py`,
+avec `@N.N.`, `@P.N.`, `? SANS NOM` et `?`) ; `normaliser_nom` retire ces marques de `nom_norm`, et le
+chargeur (`_partie_nom`, `charger_personnes`) les traite comme un nom absent. Avant cette correction,
+la constante ne contenait que `@P.N.` et `@N.M.` (qui n'existe pas dans la base) : les 440 `@N.N.`
+passaient comme de vrais noms (« marie n n »).
 
 ### 3.2 Prénom de remplacement (675)
 
 Des prénoms qui n'en sont pas : « anonyme » (657), « unknown » (9), « ? » (7), « inconnue » (1),
 « inconnu » (1).
 
-**Vérification :** *Prénoms de remplacement*. **Correction :** `PRENOMS_INCONNUS` (branche
-`feat/lieux-propres`). Sans prénom du tout (champ vide) : 0 cas (*Prénoms vides*).
+**Vérification :** *Prénoms de remplacement*. **Correction :** `PRENOMS_INCONNUS` (`commun/noms.py`),
+appliqué par `_partie_nom(..., donnee="prenom")`. Sans prénom du tout (champ vide) : 0 cas (*Prénoms vides*).
 
 ### 3.3 Noms avec des chiffres (16)
 
@@ -170,8 +171,10 @@ gardés), 410 ne sont pas lues par `analyser_date` (`commun/dates.py`) :
 
 **Vérifications :** *Années impossibles* (la table `dates`) et les quatre ci-dessus (le GEDCOM brut :
 les dates illisibles n'ont pas de ligne dans la table `dates`).
-**Correction :** pour « A OR B » et les années hors limites : `analyser_date` (`commun/dates.py`),
-branche `feat/lieux-propres` (elle renvoie `None`, donc la date est ignorée plutôt que fausse).
+**Correction :** pour « A OR B » et les années hors limites : `analyser_date` (`commun/dates.py`).
+« A OR B » est lue comme « environ » la plus ancienne des deux dates (comme `ABT`). Une année hors de
+`ANNEE_MIN`..`ANNEE_MAX` (`annee_plausible`) donne `None` : la date est ignorée plutôt que fausse ; le
+chargeur applique la même borne aux années de la table `dates` (`SQL_ANNEE`).
 Dates juliennes, sans année, fautes de frappe : non corrigé (trop rares ; sans année, il n'y a rien
 d'utilisable).
 
@@ -184,8 +187,9 @@ Des personnes qui n'ont pas de `BIRT` mais un `1 EVEN` dont le `TYPE` est `Birth
 
 **Exemple.** `1 EVEN` / `2 TYPE BirthIlleg` / `2 DATE 1800`, et aucun `1 BIRT`.
 
-**Vérification :** *Naissance en EVEN*. **Correction :** `EVEN_NAISSANCE` dans le chargeur (branche
-`feat/lieux-propres`).
+**Vérification :** *Naissance en EVEN*. **Correction :** `EVEN_NAISSANCE` et `naissance_even` (`commun/gedcom.py`),
+appliqués dans `_charger_arbre` quand la personne n'a pas de naissance datée. Limite : l'année de
+naissance vue par les proches (`_naissances_lot`) vient encore seulement de la table `dates`.
 
 ### 5.2 `EVEN` sans signification (122 009) (information)
 
@@ -218,7 +222,8 @@ Un export a laissé des composantes vides : `?, , , , CANADA, Meteghan, Nouvelle
 naissance 8 141, baptême 6 205, mariage 3 499, décès 2 091, inhumation 1 609, `EVEN` 155 (environ un
 lieu rempli sur cinq).
 
-**Vérification :** *Lieux '?, , ,'*. **Correction :** `nettoyer_lieu` (branche `feat/lieux-propres`).
+**Vérification :** *Lieux '?, , ,'*. **Correction :** `nettoyer_lieu` (`commun/lieux.py`)
+retire les composantes vides et « ? ».
 
 ### 6.2 Annotations dans le lieu (3 332)
 
