@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from .dates import MOIS_GEDCOM, analyser_date
+from .dates import MOIS_GEDCOM, analyser_date, annee_plausible
 
 _MOIS = (
     r"jan(?:v(?:ier)?|uary)?|f[ée]v(?:r(?:ier)?)?|feb(?:ruary)?|mars?|apr(?:il)?|avr(?:il)?|mai|may|"
@@ -130,7 +130,7 @@ def date_bapteme(texte: str | None) -> str | None:
         jour, mois, an = m.groups()
         if an is None and i + 1 < len(segments) and re.fullmatch(r"\d{4}", segments[i + 1]):
             an = segments[i + 1]
-        if an is None or not 1400 <= int(an) <= 2100 or (jour and not mois):
+        if an is None or not annee_plausible(int(an)) or (jour and not mois):
             return None
         brut = " ".join(x for x in (jour, _mois_gedcom(mois) if mois else None, an) if x)
         return brut if analyser_date(brut) else None

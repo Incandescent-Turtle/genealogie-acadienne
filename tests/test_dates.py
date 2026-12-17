@@ -43,3 +43,25 @@ def test_formater_et_decaler():
     assert decaler_date("12 MAR 1745", 3) == "12 MAR 1748"
     assert decaler_date("BET 1740 AND 1745", -2) == "BET 1738 AND 1743"
     assert decaler_date("illisible", 3) == "illisible"
+
+
+def test_hesitation_or_prend_la_plus_ancienne_environ():
+    from genealogie_acadienne.commun.dates import DateGedcom, analyser_date, annee, formater_date
+    assert analyser_date("22 AUG 1892 OR 25 AUG 1892") == DateGedcom(1892, 8, 22, "environ")
+    assert analyser_date("1707 OR 1706") == DateGedcom(1706, None, None, "environ")
+    assert analyser_date("AUG 1892 OR 5 MAR 1893") == DateGedcom(1892, 8, None, "environ")
+    assert annee("1706 OR 1707") == 1706
+    assert formater_date(analyser_date("22 AUG 1892 OR 25 AUG 1892")) == "ABT 22 AUG 1892"
+    assert analyser_date("1706 OR") is None and analyser_date("1706 OR 1707 OR 1708") is None
+    assert analyser_date("1706 OR 150") is None
+
+
+def test_annees_hors_intervalle_refusees():
+    import datetime
+    from genealogie_acadienne.commun.dates import ANNEE_MAX, ANNEE_MIN, analyser_date, annee, annee_plausible
+    assert (ANNEE_MIN, ANNEE_MAX) == (1400, datetime.date.today().year + 1)
+    for texte in ("31 JAN 150", "10 JAN 2977", "7 MAR 1014", "ABT 1399", "BET 1700 AND 2977", "1399"):
+        assert analyser_date(texte) is None and annee(texte) is None
+    assert annee("1400") == 1400 and annee(str(ANNEE_MAX)) == ANNEE_MAX
+    assert annee(str(ANNEE_MAX + 1)) is None
+    assert annee_plausible(1750) and not annee_plausible(None) and not annee_plausible(2977)

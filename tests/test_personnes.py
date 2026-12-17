@@ -114,3 +114,14 @@ def test_bapteme_recupere_du_lieu_de_naissance():
     # pas d'année : rien récupéré, mais le lieu est nettoyé
     assert "BAPM" not in gens[(1, "I7")].dates and "BAPM" not in gens[(1, "I7")].faits
     assert gens[(1, "I7")].lieux == {"BIRT": "Valbidon"}
+
+
+def test_annees_impossibles_pas_dans_faits():
+    conn = fausse_base.creer()
+    fausse_base._date(conn, 1, "I4", "BIRT", 2977)     # faute de saisie : écartée
+    fausse_base._date(conn, 1, "I5", "BIRT", 1014)     # 1730 reste la plus petite valide
+    gens = donnees_personnes.charger_groupe(conn, [(1, "I4"), (1, "I5"), (1, "I1")])
+    assert gens[(1, "I4")].faits.get("BIRT") is None
+    assert gens[(1, "I5")].faits["BIRT"] == 1730
+    # proches : l'année de naissance impossible n'est pas gardée non plus
+    assert [x["naissance"] for x in gens[(1, "I1")].enfants if x["person_id"] == "I4"] == [None]

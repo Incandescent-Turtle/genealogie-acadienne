@@ -35,7 +35,7 @@ from ..commun.gedcom import Evenement, evenements_gedcom
 from ..commun.modele import Faits, Mariage, Personne, Proche
 from ..commun.noms import (
     NOMS_INCONNUS, PRENOMS_INCONNUS, normaliser_nom, prenoms_ascendants, suffixe_nom)
-from ..commun.dates import annee as annee_date
+from ..commun.dates import ANNEE_MAX, ANNEE_MIN, annee as annee_date
 from ..commun.lieux import date_bapteme, nettoyer_lieu
 from .db import run_query, t
 
@@ -44,6 +44,11 @@ if TYPE_CHECKING:
 
 # Faits datés qui concernent une personne
 FAITS_PERSONNE = ("BIRT", "BAPM", "CHR", "DEAT", "BURI")
+
+# Année d'une ligne de `wt_dates`, NULL si hors de ANNEE_MIN..ANNEE_MAX (0 = inconnue,
+# « 150 » ou « 2977 » = fautes de saisie) : pour `MIN(...)` ; le `_D` est pour l'alias `d`.
+SQL_ANNEE = f"CASE WHEN d_year BETWEEN {ANNEE_MIN} AND {ANNEE_MAX} THEN d_year END"
+SQL_ANNEE_D = SQL_ANNEE.replace("d_year", "d.d_year")
 
 # Nombre d'identifiants par requête `IN (...)`
 TAILLE_LOT_SQL = 500
@@ -202,7 +207,7 @@ def _faits_lot(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict[str,
 
     def sql_pour(marques, morceau):
         return f"""
-            SELECT d_gid AS xref, d_fact AS fait, MIN(NULLIF(d_year, 0)) AS annee
+            SELECT d_gid AS xref, d_fact AS fait, MIN({SQL_ANNEE}) AS annee
             FROM `{t('dates')}`
             WHERE d_file = %s AND d_gid IN ({marques}) AND d_fact IN ({marques_faits})
             GROUP BY d_gid, d_fact
@@ -301,7 +306,7 @@ def _naissances_lot(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict
         return f"""
             SELECT n.n_id AS xref,
                    TRIM(REPLACE(n.n_full, '/', '')) AS nom,
-                   (SELECT MIN(NULLIF(d.d_year, 0))
+                   (SELECT MIN({SQL_ANNEE_D})
                       FROM `{t('dates')}` d
                      WHERE d.d_file = n.n_file AND d.d_gid = n.n_id
                        AND d.d_fact = 'BIRT') AS naissance
@@ -319,7 +324,7 @@ def _annees_mariage_lot(conn: Connexion, tree_id: int, fam_ids: Iterable[str]) -
     """Année de mariage (MARR) pour un lot de familles. Renvoie {fam: annee}."""
     def sql_pour(marques, morceau):
         return f"""
-            SELECT d_gid AS fam, MIN(NULLIF(d_year, 0)) AS annee
+            SELECT d_gid AS fam, MIN({SQL_ANNEE}) AS annee
             FROM `{t('dates')}`
             WHERE d_file = %s AND d_gid IN ({marques}) AND d_fact = 'MARR'
             GROUP BY d_gid

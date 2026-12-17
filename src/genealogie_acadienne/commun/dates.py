@@ -8,14 +8,28 @@ qualificatif, et année de fin pour les intervalles).
 Formats reconnus (GEDCOM 5.5.1, mois en anglais, plus les mois français
 courants dans les saisies manuelles) :
   1745 · MAR 1745 · 12 MAR 1745 · ABT/EST/CAL 1745 · BEF/AFT 1745 ·
-  BET 1740 AND 1745 · FROM 1740 TO 1745 · 1745/46 (double datation)
-Tout le reste donne `None`. Module pur : aucune base.
+  BET 1740 AND 1745 · FROM 1740 TO 1745 · 1745/46 (double datation) ·
+  1706 OR 1707 (hésitation : on garde la plus ancienne, comme date « environ »)
+Les années hors de `ANNEE_MIN`..`ANNEE_MAX` (fautes de saisie : « 150 », « 2977 ») sont
+refusées. Tout le reste donne `None`. Module pur : aucune base.
 """
 
 from __future__ import annotations
 
+import datetime
 import re
 from dataclasses import dataclass, replace
+
+# Années plausibles pour un événement (même intervalle que « Années impossibles » de
+# `pipeline.trouver_erreurs`). Les années hors de cet intervalle sont des fautes de saisie.
+ANNEE_MIN = 1400
+ANNEE_MAX = datetime.date.today().year + 1
+
+
+def annee_plausible(an: int | None) -> bool:
+    """Vrai si `an` est dans `ANNEE_MIN`..`ANNEE_MAX`."""
+    return an is not None and ANNEE_MIN <= an <= ANNEE_MAX
+
 
 MOIS = {
     "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
@@ -65,6 +79,8 @@ def _date_simple(texte: str) -> tuple[int, int | None, int | None] | None:
     jour, mois, annee = m.groups()
     if mois is not None and mois not in MOIS:
         return None
+    if not annee_plausible(int(annee)):
+        return None
     return int(annee), (MOIS[mois] if mois else None), (int(jour) if jour else None)
 
 
@@ -81,6 +97,12 @@ def analyser_date(texte: str | None) -> DateGedcom | None:
             if da and db:
                 return DateGedcom(da[0], da[1], da[2], "entre", db[0])
             return None
+    if " OR " in t:  # « A OR B » : la plus ancienne, approximative
+        choix = [_date_simple(x) for x in t.split(" OR ")]
+        if len(choix) != 2 or None in choix:
+            return None
+        an, mois, jour = min(choix, key=lambda c: (c[0], c[1] or 0, c[2] or 0))
+        return DateGedcom(an, mois, jour, "environ")
     if t.startswith("FROM "):
         t = t[5:]
     qualificatif = "exact"
