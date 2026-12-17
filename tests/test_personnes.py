@@ -125,3 +125,19 @@ def test_annees_impossibles_pas_dans_faits():
     assert gens[(1, "I5")].faits["BIRT"] == 1730
     # proches : l'année de naissance impossible n'est pas gardée non plus
     assert [x["naissance"] for x in gens[(1, "I1")].enfants if x["person_id"] == "I4"] == [None]
+
+
+def test_naissance_recuperee_de_even():
+    gens = _gens_avec_gedcom({
+        "I4": "1 EVEN\n2 TYPE BirthIlleg\n2 DATE 3 MAR 1750\n2 PLAC ?, , Valbidon, Test",
+        "I5": "1 EVEN\n2 TYPE BirthIlleg\n2 DATE 1700\n2 PLAC Ailleurs",   # a déjà une naissance
+        "I6": "1 EVEN\n2 TYPE Annulment\n2 DATE 1700",
+        "I7": "1 EVEN\n2 TYPE Stillborn\n2 DATE 31 JAN 150\n2 PLAC Valbidon",  # année impossible
+    })
+    i4 = gens[(1, "I4")]
+    assert i4.dates == {"BIRT": "3 MAR 1750"} and i4.faits["BIRT"] == 1750
+    assert i4.lieux == {"BIRT": "Valbidon, Test"}
+    assert gens[(1, "I5")].faits["BIRT"] == 1730 and gens[(1, "I5")].dates == {}
+    assert gens[(1, "I5")].lieux == {}
+    assert "BIRT" not in gens[(1, "I6")].dates and gens[(1, "I6")].faits["BIRT"] == 1752
+    assert "BIRT" not in gens[(1, "I7")].dates and gens[(1, "I7")].lieux == {}

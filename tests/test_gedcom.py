@@ -38,3 +38,17 @@ def test_filtre_et_vide():
     assert set(evenements_gedcom(GEDCOM, ("BIRT", "BURI"))) == {"BIRT", "BURI"}
     assert evenements_gedcom(None) == {} and evenements_gedcom("") == {}
     assert evenements_gedcom("1 BIRT\r\n2 DATE 1700\r\n") == {"BIRT": {"date": "1700", "lieu": None}}
+
+
+def test_naissance_even_types_reconnus():
+    from genealogie_acadienne.commun.gedcom import EVEN_NAISSANCE, naissance_even
+    assert EVEN_NAISSANCE == ("BirthIlleg", "Stillborn", "Birth-Covt")
+    texte = ("0 @I1@ INDI\n1 EVEN\n2 TYPE Annulment\n2 DATE 1700\n"
+             "1 EVEN\n2 TYPE BirthIlleg\n2 DATE 3 MAR 1701\n2 PLAC Port-Fictif,\n3 CONC  Test\n"
+             "1 EVEN\n2 TYPE Stillborn\n2 DATE 1710")
+    assert naissance_even(texte) == {"date": "3 MAR 1701", "lieu": "Port-Fictif, Test"}
+    assert naissance_even("1 EVEN\n2 TYPE stillborn\n2 DATE 1710") == {"date": "1710", "lieu": None}
+    assert naissance_even("1 EVEN\n2 TYPE Annulment\n2 DATE 1700") is None
+    assert naissance_even("1 BIRT\n2 TYPE BirthIlleg\n2 DATE 1700") is None
+    assert naissance_even("1 EVEN\n2 DATE 1700") is None
+    assert naissance_even(None) is None and naissance_even("") is None

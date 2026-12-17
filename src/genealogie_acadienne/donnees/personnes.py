@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator
 
 import pandas as pd
 
-from ..commun.gedcom import Evenement, evenements_gedcom
+from ..commun.gedcom import Evenement, evenements_gedcom, naissance_even
 from ..commun.modele import Faits, Mariage, Personne, Proche
 from ..commun.noms import (
     NOMS_INCONNUS, PRENOMS_INCONNUS, normaliser_nom, prenoms_ascendants, suffixe_nom)
@@ -219,14 +219,12 @@ def _faits_lot(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict[str,
     return resultat
 
 
-def _gedcom_lot(
-    conn: Connexion, tree_id: int, ids: Iterable[str], table: str = "individuals",
-    faits: tuple[str, ...] = FAITS_PERSONNE,
-) -> dict[str, dict[str, Evenement]]:
-    """Date complète + lieu des événements, lus dans le GEDCOM brut.
+def _gedcom_brut_lot(
+    conn: Connexion, tree_id: int, ids: Iterable[str], table: str = "individuals"
+) -> dict[str, str]:
+    """GEDCOM brut (`i_gedcom` / `f_gedcom`) d'un lot. Renvoie {id: texte}.
 
-    `table` = "individuals" (i_gedcom) ou "families" (f_gedcom).
-    Renvoie {id: {fait: {date, lieu}}}."""
+    `table` = "individuals" ou "families"."""
     prefixe = {"individuals": "i", "families": "f"}[table]
 
     def sql_pour(marques, morceau):
@@ -236,7 +234,19 @@ def _gedcom_lot(
             WHERE {prefixe}_file = %s AND {prefixe}_id IN ({marques})
         """, (tree_id, *morceau)
     df = _lire_par_morceaux(conn, sql_pour, ids)
-    return _grouper_premier(df, "id", lambda r: evenements_gedcom(r.gedcom, faits))
+    return _grouper_premier(df, "id", lambda r: r.gedcom)
+
+
+def _gedcom_lot(
+    conn: Connexion, tree_id: int, ids: Iterable[str], table: str = "individuals",
+    faits: tuple[str, ...] = FAITS_PERSONNE,
+) -> dict[str, dict[str, Evenement]]:
+    """Date complète + lieu des événements, lus dans le GEDCOM brut.
+
+    `table` = "individuals" (i_gedcom) ou "families" (f_gedcom).
+    Renvoie {id: {fait: {date, lieu}}}."""
+    brut = _gedcom_brut_lot(conn, tree_id, ids, table)
+    return {x: evenements_gedcom(texte, faits) for x, texte in brut.items()}
 
 
 def _parents_lot(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict[str, list[str]]:
@@ -378,7 +388,8 @@ def _charger_arbre(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict[
     base = _base_lot(conn, tree_id, xrefs)
     tous_noms = _autres_noms_lot(conn, tree_id, xrefs)
     faits = _faits_lot(conn, tree_id, xrefs)
-    evenements = _gedcom_lot(conn, tree_id, xrefs)
+    gedcoms = _gedcom_brut_lot(conn, tree_id, xrefs)
+    evenements = {x: evenements_gedcom(texte, FAITS_PERSONNE) for x, texte in gedcoms.items()}
     mariages = _mariages_lot(conn, tree_id, xrefs)
     # charger les liens comme xrefs
     liens = {
@@ -399,10 +410,27 @@ def _charger_arbre(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict[
         """Date de baptême écrite dans le lieu de naissance, si aucun BAPM daté."""
         if dates_x.get("BAPM") or faits.get(xref, {}).get("BAPM"):
             return None
-        return date_bapteme(evenements.get(xref, {}).get("BIRT", {}).get("lieu"))
+        return date_bapteme(evenements_tous[xref].get("BIRT", {}).get("lieu"))
+
+    def naissance_de_remplacement(xref):
+        """Naissance notée en `EVEN` (BirthIlleg...), si la personne n'a pas de BIRT daté."""
+        if evenements.get(xref, {}).get("BIRT", {}).get("date") or faits.get(xref, {}).get("BIRT"):
+            return None
+        ev = naissance_even(gedcoms.get(xref))
+        return ev if ev and annee_date(ev["date"]) else None
+
+    def evenements_de(xref):
+        ev = dict(evenements.get(xref, {}))
+        remplacement = naissance_de_remplacement(xref)
+        if remplacement:
+            birt = ev.get("BIRT") or {"date": None, "lieu": None}
+            ev["BIRT"] = {"date": remplacement["date"], "lieu": birt["lieu"] or remplacement["lieu"]}
+        return ev
+
+    evenements_tous = {x: evenements_de(x) for x in base}
 
     def dates_de(xref):
-        d = {f: e["date"] for f, e in evenements.get(xref, {}).items() if e["date"]}
+        d = {f: e["date"] for f, e in evenements_tous[xref].items() if e["date"]}
         recup = bapteme_recupere(xref, d)
         if recup:
             d["BAPM"] = recup
@@ -412,6 +440,8 @@ def _charger_arbre(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict[
         f = dict(faits.get(xref, {}))
         if dates_x.get("BAPM") and not f.get("BAPM"):
             f["BAPM"] = annee_date(dates_x["BAPM"])
+        if dates_x.get("BIRT") and not f.get("BIRT"):
+            f["BIRT"] = annee_date(dates_x["BIRT"])
         return f
 
     dates_tous = {x: dates_de(x) for x in base}
@@ -433,7 +463,7 @@ def _charger_arbre(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict[
             prenoms_ascendants=prenoms_ascendants(nom, nom_famille),
             suffixe=suffixe_nom(nom, nom_famille),
             dates=dates_tous[xref],
-            lieux={f: lieu for f, e in evenements.get(xref, {}).items() if (lieu := nettoyer_lieu(e["lieu"]))},
+            lieux={f: lieu for f, e in evenements_tous[xref].items() if (lieu := nettoyer_lieu(e["lieu"]))},
         )
         for xref, (nom, sexe, prenoms, nom_famille) in base.items()
     }

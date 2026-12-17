@@ -66,3 +66,37 @@ def evenements_gedcom(texte: str | None, faits: tuple[str, ...] | None = None) -
         elif niveau == 2:
             dernier = None
     return resultat
+
+
+# Naissances notées comme événement libre (`1 EVEN` + `2 TYPE BirthIlleg`) au lieu de `1 BIRT` :
+# naissance illégitime, mort-né, naissance couverte par une alliance. Une seule liste.
+EVEN_NAISSANCE = ("BirthIlleg", "Stillborn", "Birth-Covt")
+
+
+def naissance_even(texte: str | None, types: tuple[str, ...] = EVEN_NAISSANCE) -> Evenement | None:
+    """Date et lieu du premier `1 EVEN` dont le `2 TYPE` est dans `types` (casse ignorée),
+    ou None. Même lecture des lignes que `evenements_gedcom` (CONC / CONT recollés)."""
+    if not texte:
+        return None
+    types_min = {x.casefold() for x in types}
+    blocs: list[list[tuple[int, str, str, str]]] = []
+    for ligne in str(texte).replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        morceaux = ligne.strip().split(" ", 2)
+        if len(morceaux) < 2 or not morceaux[0].isdigit():
+            continue
+        niveau, etiquette = int(morceaux[0]), morceaux[1]
+        brut = morceaux[2].rstrip() if len(morceaux) > 2 else ""
+        if niveau == 1:
+            blocs.append([])
+        if blocs:
+            blocs[-1].append((niveau, etiquette, brut, brut.strip()))
+    for bloc in blocs:
+        if bloc[0][1] != "EVEN":
+            continue
+        genre = next((v for n, e, _, v in bloc if n == 2 and e == "TYPE"), "")
+        if genre.casefold() not in types_min:
+            continue
+        # on reconstruit un bloc `1 X` pour réutiliser `evenements_gedcom`
+        lignes = ["1 EVEN"] + [f"{n} {e} {b}" for n, e, b, _ in bloc[1:]]
+        return evenements_gedcom("\n".join(lignes)).get("EVEN")
+    return None
