@@ -18,12 +18,26 @@ from genealogie_acadienne.commun.lieux import nettoyer_lieu
     ("possiblement baptisée le 8 juillet, Valbidon", "Valbidon"),
     ("né le 6 août 1884, Valbidon, N.-É., Canada", "Valbidon, N.-É., Canada"),
     ("baptisé le 9 jan, 1892, Valbidon", "Valbidon"),
+    # segments vides ou « ? »
+    ("?, , , , , Valbidon, Test", "Valbidon, Test"),
+    ("Valbidon, , Test, ?", "Valbidon, Test"),
+    ("?, ?, Valbidon", "Valbidon"),
+    # funérailles, sépulture, revalidation, faute de frappe de « baptisé »
+    ("funérailles le 16 sept 1891/noyé, Valbidon, Test", "Valbidon, Test"),
+    ("funéraille le 24 mai 1989, Valbidon", "Valbidon"),
+    ("(funérailles à Valbidon-Est), Test", "Test"),
+    ("sépulture le 4 avril 1798, Valbidon", "Valbidon"),
+    ("revalidé le 16 août 1769, Valbidon", "Valbidon"),
+    ("mariage revalidé le 30 août 1957, Valbidon", "Valbidon"),
+    ("mariage de Paul et Anne revalidé, Valbidon", "Valbidon"),
+    ("bapotisée le 27 mai 1942, Valbidon", "Valbidon"),
 ])
 def test_annotation_retiree(avant, apres):
     assert nettoyer_lieu(avant) == apres
 
 
 @pytest.mark.parametrize("avant", [
+    "?", "?, , ?", ",", "revalidé le 22 janv. 1770", "mariage revalidé le 30 août 1957",
     "baptisé le 5 mai 1864", "baptisé le 8 déc.", "baptisée le 15 nov 1854, âgée de 4 jours",
     "5 mai 1864", "1864", "", "   ", None,
 ])
@@ -36,6 +50,9 @@ def test_rien_ne_reste(avant):
     "Saint-Alphonse, Test, Canada",
     "Station Road, Test",
     "Church Point, Test",
+    "Funeral Home de Valbidon, Test",
+    "Baptist Cemetery, Test",
+    "Valbidon?, Test",
     "paroisse St. Michel (Valbidon), N.-É.",
     "Nédélec, Test",
     "Ste-Agathe,Test",      # pas d'espace après la virgule : inchangé

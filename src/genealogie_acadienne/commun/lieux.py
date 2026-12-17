@@ -6,7 +6,7 @@ au début : « baptisé le 17 nov 1913, Village, Comté », « âgé de 3 mois, 
 « né le 6 août 1884, Village »... `nettoyer_lieu` retire ces segments (séparés
 par des virgules) et garde le reste tel quel. Pas de récupération des dates.
 
-Conservateur : seuls les segments clairement annotés sont retirés (voir
+Conservateur : seuls les segments vides, « ? » ou clairement annotés sont retirés (voir
 `_est_annotation`). Un lieu sans annotation reste identique, octet pour octet.
 """
 
@@ -33,7 +33,10 @@ _DEBUT_ANNOTATION = re.compile(
           | [âa]g[ée]e?s?\b     # âgé, âgée, âge, age
           | c[ée]r[ée]monies?\b # cérémonies supplées
           | inhum\w*           # inhumé(e) le ... (lieux de décès / sépulture)
-          | fun[ée]railles\b
+          | fun[ée]railles?\b   # funérailles (et « funéraille », faute fréquente)
+          | s[ée]pulture\b
+          | (?:mariage\b.*)?\brevalid\w*   # « revalidé le ... », « mariage revalidé »
+          | bapotis\w*         # faute de frappe de « baptisé »
           | enterr\w*
           | d[ée]c[ée]d\w*
           | (?:il|elle)\s+(?:[ée]tait|est)\b   # « elle était âgée de 23 ans »
@@ -63,15 +66,22 @@ _DUREE = re.compile(
 _RECENSEMENT = re.compile(r"^avant\s+le\s+recensement\b", re.IGNORECASE)
 
 
+def _est_vide(segment: str) -> bool:
+    """Segment vide ou fait seulement de « ? » (« ?, , , Margarée, Nouvelle-Écosse »)."""
+    return not segment.strip().strip("?").strip()
+
+
 def _est_annotation(segment: str) -> bool:
     s = segment.strip().strip("()\"").strip()
-    return bool(_DEBUT_ANNOTATION.match(s) or _LATIN.search(s) or _DATE.match(s)
+    return bool(_est_vide(s) or _DEBUT_ANNOTATION.match(s) or _LATIN.search(s) or _DATE.match(s)
                 or _DUREE.match(s) or _RECENSEMENT.match(s))
 
 
 def nettoyer_lieu(texte: str | None) -> str | None:
     """Retire d'un lieu les segments qui sont des annotations (baptême, âge,
-    naissance, date seule...). Renvoie None s'il ne reste rien.
+    naissance, funérailles, date seule...) ainsi que les segments vides ou « ? »
+    (« ?, , , Margarée, Nouvelle-Écosse » -> « Margarée, Nouvelle-Écosse »).
+    Renvoie None s'il ne reste rien.
 
     Un lieu sans annotation est renvoyé tel quel."""
     if texte is None or not str(texte).strip():
