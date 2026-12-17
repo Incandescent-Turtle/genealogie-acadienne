@@ -102,16 +102,20 @@ MOTS_VIDES_ALIAS = {"aussi", "soit"}
 # et `retirer_inconnus`.
 #  - NOMS_INCONNUS : marqueurs complets (comparés tels quels) dans n_givn / n_surn / n_full
 #    (« @P.N. » prénom inconnu, « @N.N. » et « @N.M. » nom de famille inconnu) ;
-#  - PRENOMS_INCONNUS : prénoms de remplacement (comparés sans la casse) : traités comme absents ;
+#  - PRENOMS_INCONNUS : prénoms de remplacement, la valeur entière du prénom (comparée sans la casse) :
+#    traités comme absents. Seulement des valeurs entières, jamais un mot dans un vrai prénom ;
 #  - MOTS_INCONNU : mots normalisés d'un nom inconnu (pour `est_inconnu`, `tokens_prenoms`).
 NOMS_INCONNUS = {"@P.N.", "@N.N.", "@N.M.", "? SANS NOM", "?"}
-PRENOMS_INCONNUS = {"anonyme", "anonymous", "unknown", "inconnu", "inconnue", "?"}
-MOTS_INCONNU = (PRENOMS_INCONNUS - {"?"}) | {"sans", "nom", "nn", "unk"}
+_MOTS_PRENOM_INCONNU = {"anonyme", "anonymous", "unknown", "inconnu", "inconnue"}
+PRENOMS_INCONNUS = _MOTS_PRENOM_INCONNU | {
+    "?", "anonyne", "anonymes", "non identifié", "non identifiée", "non identidiée",
+    "père inconnu", "épouse non identifiée", "fille (filia)"}
+MOTS_INCONNU = _MOTS_PRENOM_INCONNU | {"sans", "nom", "nn", "unk"}
 
 _RE_INCONNUS = re.compile(
     r"@[PNM]\.[NM]\.|\?\s*SANS\s+NOM\b|(?<![\w?])\?(?![\w?])", re.IGNORECASE)
 _RE_PRENOMS_INCONNUS = re.compile(
-    r"(?<!\w)(?:" + "|".join(sorted(p for p in PRENOMS_INCONNUS if p != "?")) + r")(?!\w)",
+    r"(?<!\w)(?:" + "|".join(sorted(_MOTS_PRENOM_INCONNU)) + r")(?!\w)",
     re.IGNORECASE)
 
 

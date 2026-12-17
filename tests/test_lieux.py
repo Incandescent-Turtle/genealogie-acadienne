@@ -116,3 +116,16 @@ def test_residus_age_et_recensement():
     assert nettoyer_lieu("avant le recensement de 1752") is None
     assert nettoyer_lieu("Ville-Fictive, 14, Calvados") == "Ville-Fictive, 14, Calvados"
     assert nettoyer_lieu("13 William street, Valbidon") == "13 William street, Valbidon"
+
+
+def test_autres_annotations():
+    assert nettoyer_lieu("àgé de 18 jours, Valbidon, Test") == "Valbidon, Test"
+    assert nettoyer_lieu("inhumé le 24 oct 1946, ¸agé de 23 ans, Valbidon") == "Valbidon"
+    assert nettoyer_lieu("Il fut déporté à Fictive, Valbidon") == "Valbidon"
+    assert nettoyer_lieu("lors de son mariage, il était âgé de 23 ans, Valbidon") == "Valbidon"
+    assert nettoyer_lieu("71 when she died, Valbidon, Test County") == "Valbidon, Test County"
+    assert nettoyer_lieu("tué en guerre - 23 ans, Valbidon") == "Valbidon"
+    assert nettoyer_lieu("lors de son mariage, elle avait 19 ans, Valbidon") == "Valbidon"
+    # des lieux voisins restent intacts
+    for lieu in ("Fort-Fictif, Test", "Whenever Road, Test", "Lors, Test", "Aigle, Test"):
+        assert nettoyer_lieu(lieu) == lieu

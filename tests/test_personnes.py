@@ -56,6 +56,10 @@ def test_parties_inconnues_vides():
     assert _partie_nom(" Jean  Baptiste ") == "Jean Baptiste"
     assert _partie_nom("@N.N.") == "" and _partie_nom("? SANS NOM") == ""
     assert _partie_nom("Anonyme", "prenom") == "" and _partie_nom("Unknown", "prenom") == ""
+    for v in ("anonyne", "Anonymes", "Non identifiée", "non identidiée", "père inconnu",
+              "épouse non identifiée", "fille (filia)"):
+        assert _partie_nom(v, "prenom") == ""
+    assert _partie_nom("Marie-Fille", "prenom") == "Marie-Fille"   # jamais un mot dans un vrai prénom
     assert _partie_nom("Anonyme") == "Anonyme"  # seulement inconnu comme prénom
 
 

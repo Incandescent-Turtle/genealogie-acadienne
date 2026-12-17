@@ -39,7 +39,7 @@ import pandas as pd
 
 from ..commun.dates import analyser_date
 from ..commun.lieux import date_bapteme, nettoyer_lieu
-from ..commun.noms import normaliser
+from ..commun.noms import PRENOMS_INCONNUS, normaliser
 from ..donnees.db import run_query, t
 from ..donnees.noms import ARBRES_IGNORES, ids_arbres_ignores
 from ..donnees.source_parquet import (
@@ -57,7 +57,7 @@ COLONNES = ["verification", "tree_id", "record_id", "valeur", "type_record", "ch
 
 EVEN_NAISSANCE = ("BirthIlleg", "Stillborn", "Birth-Covt")   # EVEN TYPE qui sont des naissances
 NOMS_BOUCHE_TROU = ("@N.N.", "@P.N.")      # nom de famille / prénom inconnu (WebTrees)
-PRENOMS_BOUCHE_TROU = {"anonyme", "unknown", "inconnu", "inconnue", "?", "??"}
+PRENOMS_BOUCHE_TROU = PRENOMS_INCONNUS | {"??"}
 EVEN_BRUIT = ("ChildParent", "LEGITIMATE_CHILD", "_FIL", "_UST")   # restes du logiciel d'origine
 SEUIL_UID_COPIE = 50                       # _UID en commun à partir duquel un arbre est une copie
 
@@ -456,8 +456,8 @@ def lieux_avec_annotation(conn):
     """Lieux qui contiennent du texte qui n'est pas un lieu (« baptisé le ... », « âgé de ... »),
     d'après `nettoyer_lieu`. Les « ?, , , » du début ne comptent pas ici."""
     ev = _lieux(conn)
-    ev = ev[ev["lieu"].str.contains(r"[0-9]|bap|bsp|n[ée]e?\b|[aâ]g[ée]|c[ée]r[ée]monie|inhum|"
-                                    r"fun[ée]rail|natum|natus|elle", case=False, regex=True)]
+    ev = ev[ev["lieu"].str.contains(r"[0-9]|bap|bsp|n[ée]e?\b|[aâà]g[ée]|c[ée]r[ée]monie|inhum|"
+                                    r"fun[ée]rail|natum|natus|elle|fut|lors de|when|¸|tu[ée]", case=False, regex=True)]
     base = ev["lieu"].map(_sans_composantes_vides)
     nettoye = base.map(nettoyer_lieu)
     sel = ev[(nettoye.fillna("") != base).values].copy()

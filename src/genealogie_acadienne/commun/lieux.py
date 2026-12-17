@@ -30,7 +30,7 @@ _DEBUT_ANNOTATION = re.compile(
           | bap\.
           | née?(?:\s|$)        # né, née, né le, né hier
           | nés?\s
-          | [âa]g[ée]e?s?\b     # âgé, âgée, âge, age
+          | [¸]?[àâa]g[ée]e?s?\b # âgé, âgée, âge, age, et les fautes « àgé », « ¸agé »
           | c[ée]r[ée]monies?\b # cérémonies supplées
           | inhum\w*           # inhumé(e) le ... (lieux de décès / sépulture)
           | fun[ée]railles?\b   # funérailles (et « funéraille », faute fréquente)
@@ -39,7 +39,10 @@ _DEBUT_ANNOTATION = re.compile(
           | bapotis\w*         # faute de frappe de « baptisé »
           | enterr\w*
           | d[ée]c[ée]d\w*
-          | (?:il|elle)\s+(?:[ée]tait|est)\b   # « elle était âgée de 23 ans »
+          | (?:il|elle)\s+(?:[ée]tait|est|fut|avait)\b   # « elle était âgée de 23 ans », « il fut déporté »
+          | lors\s+de\s+(?:son|leur)\s+(?:mariage|d[ée]c[èe]s)\b   # « lors de son mariage »
+          | (?:\d+\s+)?when\s+(?:she|he)\b   # « 71 when she died »
+          | tu[ée]e?\s+en\s+guerre\b
           | au\s+recensement\b
           | [àa]\s+l['’]\s*[âa]ge\b
         )""",
