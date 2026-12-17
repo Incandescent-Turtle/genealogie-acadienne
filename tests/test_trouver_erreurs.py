@@ -143,3 +143,82 @@ def test_executer_exclut_les_arbres_ignores(conn):
     avec = te.executer(conn, inclure_ignores=True, verifications=verifs, afficher=lambda *a: None)
     assert _ids(sans["Prénoms de remplacement"]) == {"I11"}
     assert _ids(avec["Prénoms de remplacement"]) == {"I11", "I40"}
+
+
+# --- vérifications ajoutées : noms, lieux, GEDCOM, notes et sources (données inventées) ---
+
+@pytest.fixture
+def conn2():
+    c = fausse_base.creer()
+    c.executescript("""
+        CREATE TABLE wt_other (o_id TEXT, o_file INTEGER, o_type TEXT, o_gedcom TEXT);
+        CREATE TABLE wt_place_location (id INTEGER, parent_id REAL, place TEXT,
+                                        latitude REAL, longitude REAL);
+    """)
+    c.execute("INSERT INTO wt_gedcom VALUES (2, 'AUTRE')")
+    _personne(c, "A1", givn="Eva", surn="Prov.")
+    _personne(c, "A2", givn="Walter Trask", surn="Trask")
+    _personne(c, "A3", givn="Marie Marie", surn="Test")
+    _personne(c, "A4", givn="Luc", surn="Test", gedcom="1 NAME Luc /WHITE\\RAMEY/\n")
+    _personne(c, "A5", givn="Luc", surn="Vexan")
+    for i in range(3):
+        _personne(c, f"B{i}", givn="Luc", surn="Vexen")
+    # événements : adresse sans lieu, même baptême deux fois, année seulement dans une note
+    _personne(c, "A6", gedcom="1 BIRT\n2 ADDR\n3 CITY Valbidon\n"
+                              "1 BAPM\n2 DATE 1 JAN 1800\n1 BAPM\n2 DATE 2 FEB 1800\n"
+                              "1 DEAT\n2 NOTE décédé en 1790\n2 CAUS Y\n")
+    # citations : deux arbres, même titre long, même page, même date
+    cit = ("1 BIRT\n2 DATE 1 JAN 1800\n2 SOUR @S1@\n3 PAGE p. 12\n")
+    _personne(c, "A7", gedcom=cit)
+    _personne(c, "A8", gedcom=cit, arbre=2)
+    for arbre in (1, 2):
+        c.execute("INSERT INTO wt_sources VALUES ('S1', ?, 'Registre inventé de Valbidon', '')", (arbre,))
+        c.execute("INSERT INTO wt_sources VALUES ('S2', ?, 'Jamais citée', '')", (arbre,))
+    c.execute("INSERT INTO wt_link VALUES (1, 'A7', 'SOUR', 'S1')")
+    c.execute("INSERT INTO wt_link VALUES (2, 'A8', 'SOUR', 'S1')")
+    # notes : journal d'import, note jamais citée, note partagée
+    longue = "Une note assez longue pour être partagée entre deux arbres de la mini-base inventée."
+    for arbre, xref, texte in [(1, "N1", "Records not imported into INDI (individual) Gramps ID 1"),
+                               (1, "N2", longue), (2, "N3", longue)]:
+        c.execute("INSERT INTO wt_other VALUES (?, ?, 'NOTE', ?)", (xref, arbre, f"0 @{xref}@ NOTE {texte}"))
+    c.execute("INSERT INTO wt_places VALUES (1, 1, 'baptisé le 3 mai')")
+    c.execute("INSERT INTO wt_places VALUES (2, 1, 'Cimetière de Valbidon')")
+    c.execute("INSERT INTO wt_place_location VALUES (1, NULL, 'Valbidon', -65.0, 44.0)")
+    c.execute("INSERT INTO wt_place_location VALUES (2, NULL, 'Ailleurs', 45.0, -63.0)")
+    c.commit()
+    yield c
+    c.close()
+
+
+def test_noms_ajoutes(conn2):
+    assert _ids(te.noms_de_famille_tronques(conn2)) == {"A1"}
+    assert _ids(te.nom_de_famille_repete_dans_les_prenoms(conn2)) == {"A2"}
+    assert _ids(te.prenoms_repetes(conn2)) == {"A3"}
+    assert _ids(te.noms_avec_barre_oblique_inverse(conn2)) == {"A4"}
+    proches = te.noms_de_famille_rares_proches_d_un_nom_courant(conn2, courant=3)
+    assert _ids(proches) == {"A5"} and "vexen" in proches["valeur"].iloc[0]
+
+
+def test_lieux_ajoutes(conn2):
+    assert set(te.lieux_non_lieux_dans_places(conn2)["record_id"]) == {1}
+    assert set(te.lieux_institutions(conn2)["record_id"]) == {2}
+    assert _ids(te.coordonnees_douteuses(conn2)) == {"1"}
+    assert te.lieux_anglais_et_francais(conn2).empty
+
+
+def test_gedcom_ajoute(conn2):
+    assert _ids(te.evenements_avec_adresse(conn2)) == {"A6"}
+    assert _ids(te.adresse_sans_lieu(conn2)) == {"A6"}
+    assert "BAPM" in te.meme_evenement_deux_fois(conn2)["valeur"].iloc[0]
+    assert _ids(te.annee_seulement_dans_une_note(conn2)) == {"A6"}
+    assert _ids(te.cause_seulement_y(conn2)) == {"A6"}
+
+
+def test_notes_et_sources(conn2):
+    assert list(te.notes_journal_d_import(conn2)["tree_id"]) == [1]
+    assert len(te.notes_partagees_entre_arbres(conn2)) == 1
+    assert len(te.notes_jamais_citees(conn2)) == 2           # N2 et N3 : aucun renvoi
+    assert te.renvois_de_notes_absents_de_link(conn2).empty
+    assert set(te.sources_jamais_citees(conn2)["record_id"]) == {"S2"}
+    pairs = te.memes_sources_et_page_dans_deux_arbres(conn2)
+    assert len(pairs) == 1 and "1 paires de fiches (1 avec la même date)" in pairs["valeur"].iloc[0]

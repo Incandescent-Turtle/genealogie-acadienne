@@ -33,7 +33,9 @@ Ce script NE MODIFIE PAS la base de données. Il ne fait que lire.
 import argparse
 import datetime
 import re
+import unicodedata
 from collections import Counter
+from pathlib import Path
 
 import pandas as pd
 
@@ -219,18 +221,25 @@ def _memo(conn, cle, calculer):
 
 
 def _lire_gedcom(conn):
-    """Lit une fois tout le GEDCOM brut : (événements, UID).
+    """Lit une fois tout le GEDCOM brut : (événements, UID, citations, notes).
 
     événements : une ligne par fait de niveau 1 (BIRT, EVEN, MARR...), avec
-    arbre, id, genre ("indi" / "fam"), fait, valeur du fait, TYPE, DATE, PLAC.
+    arbre, id, genre ("indi" / "fam"), fait, valeur du fait, TYPE, DATE, PLAC,
+    `adresse` (le fait a un `2 ADDR`), ville / état / pays de cette adresse, CAUS.
     UID : (arbre, uid) de chaque ligne `1 _UID`.
+    citations : une ligne par `SOUR` du fait ou de la fiche : arbre, id, fait ("(fiche)"
+    pour une citation de niveau 1), id de la source, PAGE, DATE du fait.
+    notes : une ligne par `NOTE` (niveau 1 ou 2) : arbre, id, fait, renvoi (« N12 ») ou texte
+    écrit dans la fiche, et la date du fait.
     """
-    lignes, uids = [], []
+    lignes, uids, citations, notes = [], [], [], []
     for table, id_col, genre in (("individuals", "i_id", "indi"), ("families", "f_id", "fam")):
         sql = f"SELECT {id_col[0]}_file, {id_col}, {id_col[0]}_gedcom FROM `{t(table)}`"
         for arbre, xref, texte in run_query(sql, conn=conn).itertuples(index=False):
             courant = None
             dernier = None
+            citation = None
+            note = None
             for ligne in str(texte or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
                 morceaux = ligne.strip().split(" ", 2)
                 if len(morceaux) < 2 or not morceaux[0].isdigit():
@@ -239,13 +248,23 @@ def _lire_gedcom(conn):
                 brut = morceaux[2].rstrip() if len(morceaux) > 2 else ""
                 valeur = brut.strip()
                 if niveau == 1:
-                    dernier = None
+                    dernier = citation = note = None
                     if etiquette == "_UID":
                         uids.append((arbre, valeur))
                     courant = {"tree_id": arbre, "record_id": xref, "genre": genre,
                                "fait": etiquette, "valeur_fait": valeur,
-                               "type": None, "date": None, "lieu": None}
+                               "type": None, "date": None, "lieu": None,
+                               "adresse": False, "ville": None, "etat": None, "pays": None,
+                               "caus": None}
                     lignes.append(courant)
+                    if etiquette == "SOUR":
+                        citation = {"tree_id": arbre, "record_id": xref, "fait": "(fiche)",
+                                    "source": valeur.strip("@"), "page": None, "evt": None}
+                        citations.append(citation)
+                    elif etiquette == "NOTE":
+                        note = {"tree_id": arbre, "record_id": xref, "fait": "(fiche)",
+                                "texte": valeur, "evt": None}
+                        notes.append(note)
                 elif courant is None:
                     continue
                 elif niveau == 2 and etiquette in ("DATE", "PLAC", "TYPE"):
@@ -253,12 +272,47 @@ def _lire_gedcom(conn):
                     if courant[cle] is None:       # première occurrence seulement
                         courant[cle] = valeur or None
                     dernier = cle
+                    citation = note = None
+                elif niveau == 2:
+                    dernier = None
+                    citation = note = None
+                    if etiquette == "ADDR":
+                        courant["adresse"] = True
+                        dernier = "adresse"
+                    elif etiquette == "CAUS":
+                        courant["caus"] = valeur
+                    elif etiquette == "SOUR" and courant["fait"] != "SOUR":
+                        citation = {"tree_id": arbre, "record_id": xref, "fait": courant["fait"],
+                                    "source": valeur.strip("@"), "page": None, "evt": courant}
+                        citations.append(citation)
+                    elif etiquette == "NOTE" and courant["fait"] != "NOTE":
+                        note = {"tree_id": arbre, "record_id": xref, "fait": courant["fait"],
+                                "texte": valeur, "evt": courant}
+                        notes.append(note)
+                    elif etiquette == "PAGE" and courant["fait"] == "SOUR":
+                        citations[-1]["page"] = valeur or None
+                    elif etiquette in ("CONC", "CONT") and courant["fait"] == "NOTE" and notes:
+                        notes[-1]["texte"] += brut if etiquette == "CONC" else " " + valeur
                 elif niveau == 3 and etiquette in ("CONC", "CONT") and dernier == "lieu":
                     suite = brut if etiquette == "CONC" else " " + valeur
                     courant["lieu"] = ((courant["lieu"] or "") + suite).strip() or None
-                elif niveau == 2:
-                    dernier = None
-    return pd.DataFrame(lignes), pd.DataFrame(uids, columns=["tree_id", "uid"])
+                elif niveau == 3 and dernier == "adresse" and etiquette in ("CITY", "STAE", "CTRY"):
+                    cle = {"CITY": "ville", "STAE": "etat", "CTRY": "pays"}[etiquette]
+                    courant[cle] = valeur or None
+                elif niveau == 3 and etiquette == "PAGE" and citation is not None:
+                    citation["page"] = valeur or None
+                elif niveau == 3 and etiquette in ("CONC", "CONT") and note is not None:
+                    note["texte"] += brut if etiquette == "CONC" else " " + valeur
+    for c in citations:
+        evt = c.pop("evt")
+        c["date"] = evt["date"] if evt else None
+    for n in notes:
+        evt = n.pop("evt")
+        n["date"] = evt["date"] if evt else None
+    colonnes_cit = ["tree_id", "record_id", "fait", "source", "page", "date"]
+    colonnes_note = ["tree_id", "record_id", "fait", "texte", "date"]
+    return (pd.DataFrame(lignes), pd.DataFrame(uids, columns=["tree_id", "uid"]),
+            pd.DataFrame(citations, columns=colonnes_cit), pd.DataFrame(notes, columns=colonnes_note))
 
 
 def _evenements(conn):
@@ -370,6 +424,128 @@ def memes_noms_et_naissance_dans_un_arbre(conn):
                     "name / dates BIRT", "name")
 
 
+def _noms(conn):
+    """Un nom par personne (le premier `NAME`), sans les noms inconnus."""
+    def calculer():
+        df = run_query(
+            f"SELECT n_file AS tree_id, n_id AS record_id, n_num, n_full, n_givn, n_surn "
+            f"FROM `{t('name')}` WHERE n_type = 'NAME' ORDER BY n_file, n_id, n_num", conn=conn)
+        return df.drop_duplicates(["tree_id", "record_id"]).reset_index(drop=True)
+    return _memo(conn, "noms", calculer)
+
+
+def _sans_accents(texte):
+    texte = unicodedata.normalize("NFD", str(texte).casefold())
+    return "".join(c for c in texte if not unicodedata.combining(c))
+
+
+def noms_de_famille_tronques(conn):
+    """Nom de famille coupé et terminé par un point (« PROV. », « LEVAS. »). Les initiales seules
+    (« M. ») et « Jr. » / « Sr. » ne comptent pas."""
+    df = _noms(conn)
+    surn = df["n_surn"].fillna("").str.strip()
+    lettres = surn.str.count(r"[^\W\d_]")
+    sel = df[surn.str.endswith(".") & ~surn.str.startswith("@") & (lettres >= 3)
+             & ~surn.str.endswith(("Jr.", "Sr."))].copy()
+    sel["valeur"] = sel["n_full"]
+    return _rapport(sel, "Nom de famille tronqué (point final)", "name.n_surn", "name")
+
+
+def noms_avec_barre_oblique_inverse(conn):
+    """Nom écrit avec « \\ » entre deux noms de famille (« WHITE\\RAMEY ») : seulement dans le
+    GEDCOM (`1 NAME`), pas dans la table `name`."""
+    ev = _evenements(conn)
+    sel = ev[(ev["fait"] == "NAME") & ev["valeur_fait"].str.contains("\\", regex=False)].copy()
+    sel["valeur"] = sel["valeur_fait"]
+    return _rapport(sel, "Nom avec une barre oblique inverse", "gedcom NAME", "name")
+
+
+def nom_de_famille_repete_dans_les_prenoms(conn):
+    """Le nom de famille est aussi le dernier prénom (« Walter Trask » + « Trask »)."""
+    df = _noms(conn)
+    prenoms = df["n_givn"].fillna("").str.split()
+    dernier = prenoms.str[-1].fillna("")
+    surn = df["n_surn"].fillna("").str.strip()
+    sel = df[(prenoms.str.len() >= 2) & (surn != "") & (dernier.str.casefold() == surn.str.casefold())
+             & ~surn.str.startswith("@")].copy()
+    sel["valeur"] = sel["n_full"]
+    return _rapport(sel, "Nom de famille répété comme dernier prénom", "name.n_givn", "name")
+
+
+def prenoms_repetes(conn):
+    """Deux fois le même prénom de suite (« Marie Marie »)."""
+    df = _noms(conn)
+    def repete(givn):
+        mots = str(givn or "").casefold().split()
+        return any(a == b and len(a) > 1 for a, b in zip(mots, mots[1:]))
+    sel = df[df["n_givn"].map(repete)].copy()
+    sel["valeur"] = sel["n_full"]
+    return _rapport(sel, "Prénom répété", "name.n_givn", "name")
+
+
+def noms_de_famille_rares_proches_d_un_nom_courant(conn, courant=500):
+    """Nom de famille porté par une seule personne, à une lettre près d'un nom de famille de
+    `courant` personnes ou plus (« COMAU » / COMEAU). Information : une faute de frappe probable,
+    mais parfois un vrai nom."""
+    df = _noms(conn)
+    df = df[~df["n_surn"].fillna("").str.startswith("@")].copy()
+    df["cle"] = df["n_surn"].fillna("").map(lambda x: _sans_accents(x).strip())
+    df = df[df["cle"] != ""]
+    n = df["cle"].value_counts()
+    courants = [c for c, k in n.items() if k >= courant]
+    voisins = _voisins_a_une_lettre(courants)
+    rares = df[df["cle"].map(n) == 1]
+    lignes = []
+    for r in rares.itertuples():
+        for c in voisins(r.cle):
+            lignes.append({"tree_id": r.tree_id, "record_id": r.record_id,
+                           "valeur": f"{r.n_surn} ({r.n_full}) ~ {c} ({n[c]} personnes)"})
+            break
+    return _rapport(pd.DataFrame(lignes), f"Nom de famille à une lettre d'un nom courant (>= {courant})",
+                    "name.n_surn", "name")
+
+
+def _voisins_a_une_lettre(mots):
+    """Une fonction mot -> mots de `mots` à une insertion, suppression ou substitution près."""
+    cles = set(mots)
+    def voisins(m):
+        trouves = []
+        for i in range(len(m) + 1):
+            if m[:i] + m[i + 1:] in cles and i < len(m):          # suppression
+                trouves.append(m[:i] + m[i + 1:])
+            if i < len(m):
+                for c in cles:
+                    if len(c) == len(m) and c != m and c[:i] == m[:i] and c[i + 1:] == m[i + 1:]:
+                        trouves.append(c)                         # substitution
+        for c in cles:
+            if len(c) == len(m) + 1:                              # insertion
+                for i in range(len(c)):
+                    if c[:i] + c[i + 1:] == m:
+                        trouves.append(c)
+                        break
+        return list(dict.fromkeys(trouves))
+    return voisins
+
+
+def sexe_contraire_au_prenom(conn, minimum=200, part=0.99):
+    """Premier prénom donné presque toujours au même sexe (>= `part` sur au moins `minimum`
+    personnes), mais personne de l'autre sexe connu (« Joseph » inscrit F). Information."""
+    df = _noms(conn)
+    sexe = run_query(f"SELECT i_file AS tree_id, i_id AS record_id, i_sex AS sexe "
+                     f"FROM `{t('individuals')}`", conn=conn)
+    df = df.merge(sexe, on=["tree_id", "record_id"])
+    df["p"] = df["n_givn"].fillna("").str.split().str[0].fillna("").map(_sans_accents)
+    df = df[(df["p"] != "") & ~df["p"].str.startswith("@") & df["sexe"].isin(["M", "F"])]
+    par = df.groupby("p")["sexe"].agg(n="size", m=lambda x: (x == "M").mean())
+    par = par[par["n"] >= minimum]
+    majoritaire = par[(par["m"] >= part) | (par["m"] <= 1 - part)]
+    sel = df[df["p"].isin(majoritaire.index)].copy()
+    attendu = sel["p"].map(lambda p: "M" if majoritaire.loc[p, "m"] >= part else "F")
+    sel = sel[sel["sexe"] != attendu].copy()
+    sel["valeur"] = sel["n_full"] + " : sexe " + sel["sexe"]
+    return _rapport(sel, "Sexe contraire au prénom (information)", "individuals.i_sex", "name")
+
+
 # ---------------------------------------------------------------------------
 # Dates (texte GEDCOM)
 # ---------------------------------------------------------------------------
@@ -419,10 +595,15 @@ def dates_sans_annee(conn):
 
 def dates_illisibles_autres(conn):
     """Autres dates illisibles : fautes de frappe (« 12 OCR 1888 », « APRÈS 1950 », « 19?? »)."""
+    def annee_impossible(d):
+        """Date bien écrite dont seule l'année est hors limites (« 3 FEB 2935 ») : pas une faute de frappe."""
+        return analyser_date(re.sub(r"\b\d{3,4}\b", "1800", d)) is not None
+
     def autres(s):
         return (~s.str.contains(r"\bOR\b", case=False, regex=True)
                 & ~s.str.contains("@#D", regex=False)
-                & s.str.contains(r"\d{3,4}", regex=True))
+                & s.str.contains(r"\d{3,4}", regex=True)
+                & ~s.map(annee_impossible).astype(bool))
     return _rapport_date(conn, autres, "Date illisible (faute de frappe)")
 
 
@@ -439,6 +620,11 @@ def _sans_composantes_vides(lieu):
     return ", ".join(morceaux[i:])
 
 
+def _sans_composantes_vides_partout(lieu):
+    """Le lieu sans ses composantes vides ou « ? » (partout, pas seulement au début)."""
+    return ",".join(m for m in lieu.split(",") if m.strip().strip("?").strip()).strip()
+
+
 def _lieux(conn):
     ev = _evenements(conn)
     return ev[ev["lieu"].notna()]
@@ -452,6 +638,15 @@ def lieux_debutant_par_point_d_interrogation(conn):
     return _rapport(sel, "Lieu commençant par « ?, , , »", "gedcom PLAC", "lieu")
 
 
+def lieux_composantes_vides_au_milieu(conn):
+    """Lieux avec des composantes vides ou « ? » ailleurs qu'au début (« Digby, , , , , Meteghan »)."""
+    ev = _lieux(conn)
+    base = ev["lieu"].map(_sans_composantes_vides)
+    sel = ev[base.map(lambda b: any(not m.strip().strip("?").strip() for m in b.split(","))).values].copy()
+    sel["valeur"] = sel["lieu"] + "  [" + sel["fait"] + "]"
+    return _rapport(sel, "Lieu avec composantes vides au milieu", "gedcom PLAC", "lieu")
+
+
 def lieux_avec_annotation(conn):
     """Lieux qui contiennent du texte qui n'est pas un lieu (« baptisé le ... », « âgé de ... »),
     d'après `nettoyer_lieu`. Les « ?, , , » du début ne comptent pas ici."""
@@ -460,7 +655,8 @@ def lieux_avec_annotation(conn):
                                     r"fun[ée]rail|natum|natus|elle|fut|lors de|when|¸|tu[ée]", case=False, regex=True)]
     base = ev["lieu"].map(_sans_composantes_vides)
     nettoye = base.map(nettoyer_lieu)
-    sel = ev[(nettoye.fillna("") != base).values].copy()
+    sans_vides = base.map(_sans_composantes_vides_partout)       # ce que ferait le retrait des « , , » seul
+    sel = ev[(nettoye.fillna("") != sans_vides).values].copy()
     sel["valeur"] = sel["lieu"] + "  [" + sel["fait"] + "]"
     return _rapport(sel, "Lieu avec annotation", "gedcom PLAC", "lieu")
 
@@ -492,6 +688,160 @@ def bapteme_recupere_avant_naissance(conn):
                            "valeur": f"baptême lu {d}, naissance {n}"})
     return _rapport(pd.DataFrame(lignes), "Baptême (lu dans le lieu) avant la naissance",
                     "gedcom BIRT PLAC", "lieu")
+
+
+# Grandes divisions (pays, provinces, états) : écrites avant la ville, l'ordre est à l'envers.
+_GRANDS_LIEUX = {_s for _s in (
+    "canada", "nouvelle-écosse", "nova scotia", "n.-é.", "ns", "nouveau-brunswick", "new brunswick",
+    "québec", "quebec", "ontario", "états-unis", "état-unis", "united states", "usa", "é.u.",
+    "france", "angleterre", "england", "acadie", "louisiane", "louisiana", "massachusetts",
+    "île-du-prince-édouard", "île saint-jean", "maine", "ohio", "connecticut")}
+_COMTE = re.compile(r"^(?:comté\s+d[eu']|county\s+of)|\bcounty$|^comté", re.IGNORECASE)
+
+# Paires anglais / français d'un même lieu (liste d'exemples, pas une table d'alias).
+PAIRES_ANGLAIS_FRANCAIS = [
+    ("Salmon River", "Rivière-aux-Saumons"), ("Church Point", "Pointe-de-l'Église"),
+    ("Lower East Pubnico", "Pubnico-Est"), ("West Pubnico", "Pubnico-Ouest"),
+    ("Nova Scotia", "Nouvelle-Écosse"), ("New Brunswick", "Nouveau-Brunswick"),
+    ("United States", "États-Unis"), ("England", "Angleterre"), ("Louisiana", "Louisiane"),
+]
+
+
+def _est_grand_lieu(composante):
+    c = composante.strip().casefold()
+    return c in _GRANDS_LIEUX or bool(_COMTE.search(c))
+
+
+def _lieux_nettoyes(conn):
+    """Valeurs de lieu distinctes (nettoyées par `nettoyer_lieu`) avec leur nombre d'événements
+    et un exemple (arbre, id)."""
+    def calculer():
+        ev = _lieux(conn)[["tree_id", "record_id", "lieu"]].copy()
+        ev["lieu"] = ev["lieu"].map(nettoyer_lieu)
+        ev = ev.dropna(subset=["lieu"])
+        g = ev.groupby("lieu").agg(n=("lieu", "size"), tree_id=("tree_id", "first"),
+                                   record_id=("record_id", "first")).reset_index()
+        return g
+    return _memo(conn, "lieux_nettoyes", calculer)
+
+
+def lieux_ordre_inverse(conn):
+    """Lieu écrit du grand au petit (« Acadie, Port-Royal », « Canada, Nouvelle-Écosse, Digby ») :
+    la première composante est un pays, une province ou un comté et une autre ne l'est pas."""
+    g = _lieux_nettoyes(conn)
+    def inverse(lieu):
+        c = [x.strip() for x in lieu.split(",") if x.strip()]
+        return len(c) >= 2 and _est_grand_lieu(c[0]) and not all(_est_grand_lieu(x) for x in c)
+    sel = g[g["lieu"].map(inverse)].copy()
+    sel["valeur"] = sel["lieu"] + "  [" + sel["n"].astype(str) + " événements]"
+    return _rapport(sel, "Lieu dans l'ordre inverse (grand avant petit)", "gedcom PLAC", "lieu")
+
+
+def _cle_lieu(lieu):
+    """Clé qui efface accents, majuscules, traits d'union, « St / Ste / Saint », « comté de X » / « X County »
+    (seulement pour regrouper les écritures ; ne devine pas un autre lieu)."""
+    morceaux = []
+    for c in lieu.split(","):
+        c = _sans_accents(c)
+        c = re.sub(r"^(?:comte de |comte du |county of )|(?: county)$", "", c.strip())
+        c = re.sub(r"[-'’.]", " ", c)
+        c = re.sub(r"\b(?:saint|sainte|st|ste)\b", "st", c)
+        c = re.sub(r"\b(?:nouvelle ecosse|nova scotia|n e|ns)\b", "ns", c)
+        c = re.sub(r"\b(?:etats unis|etat unis|united states|e u|usa)\b", "usa", c)
+        c = " ".join(c.split())
+        if c:
+            morceaux.append(c)
+    return ", ".join(morceaux)
+
+
+def lieux_ecrits_de_plusieurs_facons(conn):
+    """Un même lieu écrit de plusieurs façons (accents, majuscules, traits d'union, « St / Saint »,
+    « comté de X » / « X County »). Une ligne par groupe de plus d'une écriture. Information : il n'y a
+    pas de table d'alias. Fusionner par distance d'édition est dangereux (Yarmouth / Dartmouth,
+    Acadie / Tracadie, Pubnico-Est / Pubnico-Ouest) : on ne regroupe que par la clé ci-dessus."""
+    g = _lieux_nettoyes(conn).copy()
+    g["cle"] = g["lieu"].map(_cle_lieu)
+    lignes = []
+    for cle, h in g.groupby("cle"):
+        if len(h) < 2:
+            continue
+        h = h.sort_values("n", ascending=False)
+        lignes.append({"tree_id": h["tree_id"].iloc[0], "record_id": h["record_id"].iloc[0],
+                       "n": int(h["n"].sum()),
+                       "valeur": f"{len(h)} écritures, {int(h['n'].sum())} événements : "
+                                 + " | ".join(f"{a} ({b})" for a, b in zip(h["lieu"].head(5), h["n"].head(5)))})
+    df = pd.DataFrame(lignes)
+    if len(df):
+        df = df.sort_values("n", ascending=False)
+    return _rapport(df, "Lieu écrit de plusieurs façons (information)", "gedcom PLAC", "lieu")
+
+
+def lieux_anglais_et_francais(conn):
+    """Paires de lieux anglais / français connues (`PAIRES_ANGLAIS_FRANCAIS`) : combien d'événements
+    utilisent chaque forme (information : pas de table d'alias)."""
+    ev = _lieux(conn)[["tree_id", "record_id", "lieu"]].copy()
+    ev["lieu"] = ev["lieu"].map(nettoyer_lieu)
+    comp = ev.dropna().assign(c=lambda d: d["lieu"].str.split(",")).explode("c")
+    comp["c"] = comp["c"].str.strip().map(_sans_accents)
+    n = comp["c"].value_counts()
+    lignes = []
+    for a, b in PAIRES_ANGLAIS_FRANCAIS:
+        na, nb = int(n.get(_sans_accents(a), 0)), int(n.get(_sans_accents(b), 0))
+        if na and nb:
+            lignes.append({"tree_id": 0, "record_id": "-", "valeur": f"{a} ({na}) / {b} ({nb})"})
+    return _rapport(pd.DataFrame(lignes), "Lieu anglais et français (information)", "gedcom PLAC", "lieu")
+
+
+_INSTITUTION = re.compile(
+    r"cimeti[èe]re|cemetery|h[ôo]pital|hospital|[ée]glise\b(?!\s*$)|\bchurch\b(?!\s+point)|chapelle|"
+    r"chapel|funeral|fun[ée]raire|couvent|convent|presbyt[èe]re|cath[ée]drale|nursing|foyer", re.IGNORECASE)
+
+
+def lieux_non_lieux_dans_places(conn):
+    """Éléments de la table `places` qui ne sont pas des lieux : « ? », annotations (« baptisé le... »)."""
+    df = run_query(f"SELECT p_file AS tree_id, p_id AS record_id, p_place AS valeur FROM `{t('places')}`",
+                   conn=conn)
+    sel = df[df["valeur"].map(lambda v: nettoyer_lieu(v) != v)]
+    return _rapport(sel, "Lieu de la table places qui n'est pas un lieu", "places.p_place", "lieu")
+
+
+def lieux_institutions(conn):
+    """Éléments de la table `places` qui sont un cimetière, un hôpital, une église... (information :
+    ce sont des lieux précis, pas des villes ; ils changent la hiérarchie)."""
+    df = run_query(f"SELECT p_file AS tree_id, p_id AS record_id, p_place AS valeur FROM `{t('places')}`",
+                   conn=conn)
+    sel = df[df["valeur"].fillna("").str.contains(_INSTITUTION)]
+    return _rapport(sel, "Lieu qui est une institution (information)", "places.p_place", "lieu")
+
+
+def coordonnees_douteuses(conn):
+    """Coordonnées de `place_location` impossibles (|latitude| > 90, |longitude| > 180), longitude exactement
+    0, latitude négative, ou longitude positive pour un lieu d'Amérique du Nord."""
+    df = run_query(f"SELECT id, parent_id, place, latitude, longitude FROM `{t('place_location')}`",
+                   conn=conn)
+    par_id = df.set_index("id")
+    def chaine(i):
+        morceaux = []
+        while i is not None and i == i and len(morceaux) < 12:
+            ligne = par_id.loc[int(i)]
+            morceaux.append(str(ligne["place"]))
+            i = ligne["parent_id"]
+        return ", ".join(morceaux)
+    avec = df[df["latitude"].notna() & df["longitude"].notna()]
+    mauvais = (avec["latitude"].abs() > 90) | (avec["longitude"].abs() > 180) \
+        | (avec["longitude"] == 0) | (avec["latitude"] < 0)
+    sel = avec[mauvais].copy()
+    sel["chaine"] = sel["id"].map(chaine).astype(str)
+    autre = avec[~mauvais & (avec["longitude"] > 0)].copy()
+    autre["chaine"] = autre["id"].map(chaine).astype(str)
+    autre = autre[autre["chaine"].str.contains("CANADA|ÉTATS-UNIS|USA|Acadie|Nouvelle-Écosse",
+                                                case=False, regex=True)]
+    sel = pd.concat([sel, autre])
+    sel["tree_id"] = 0
+    sel["record_id"] = sel["id"].astype(str)
+    sel["valeur"] = (sel["chaine"] + " : latitude " + sel["latitude"].astype(str)
+                     + ", longitude " + sel["longitude"].astype(str))
+    return _rapport(sel, "Coordonnées douteuses", "place_location", "lieu")
 
 
 # ---------------------------------------------------------------------------
@@ -539,6 +889,64 @@ def deces_sans_date(conn):
     sel = ev[(ev["genre"] == "indi") & (ev["fait"] == "DEAT") & ev["date"].isna()].copy()
     sel["valeur"] = sel["valeur_fait"].replace("", "(vide)")
     return _rapport(sel, "DEAT sans date (« décédé » seulement)", "gedcom DEAT", "evenement")
+
+
+def evenements_avec_adresse(conn):
+    """Événements qui ont un bloc `ADDR` (ville / état / pays) en plus ou à la place du `PLAC` :
+    le chargeur ne lit que `PLAC` (information)."""
+    ev = _evenements(conn)
+    sel = ev[ev["adresse"]].copy()
+    sel["valeur"] = (sel["fait"] + " ; ville " + sel["ville"].fillna("-") + " ; état "
+                     + sel["etat"].fillna("-") + " ; pays " + sel["pays"].fillna("-")
+                     + " ; PLAC " + sel["lieu"].fillna("(aucun)"))
+    return _rapport(sel, "Événement avec ADDR (information)", "gedcom ADDR", "evenement")
+
+
+def adresse_sans_lieu(conn):
+    """Événements qui ont un bloc `ADDR` mais aucun `PLAC` : seuls ceux-là perdraient un lieu
+    que le chargeur ne lit pas."""
+    ev = _evenements(conn)
+    sel = ev[ev["adresse"] & ev["lieu"].isna()].copy()
+    sel["valeur"] = sel["fait"] + " ; ville " + sel["ville"].fillna("-") + " ; pays " + sel["pays"].fillna("-")
+    return _rapport(sel, "ADDR sans PLAC", "gedcom ADDR", "evenement")
+
+
+def meme_evenement_deux_fois(conn):
+    """Même fait (BAPM, BURI, BIRT, DEAT) écrit deux fois sur la fiche, avec deux dates différentes :
+    le chargeur garde la première."""
+    ev = _evenements(conn)
+    ev = ev[(ev["genre"] == "indi") & ev["fait"].isin(["BAPM", "BURI", "BIRT", "DEAT"]) & ev["date"].notna()]
+    lignes = []
+    for (arbre, xref, fait), g in ev.groupby(["tree_id", "record_id", "fait"]):
+        if g["date"].nunique() > 1:
+            lignes.append({"tree_id": arbre, "record_id": xref,
+                           "valeur": fait + " : " + " / ".join(g["date"])})
+    return _rapport(pd.DataFrame(lignes), "Même événement deux fois, dates différentes",
+                    "gedcom BAPM/BURI/BIRT/DEAT", "evenement")
+
+
+_ANNEE_DANS_TEXTE = re.compile(r"\b(?:1[4-9]\d\d|20\d\d)\b")
+
+
+def annee_seulement_dans_une_note(conn):
+    """Événement sans date dont une note (dans la fiche ou la note partagée) donne une année
+    (« baptisé en 1750 ») : information, pas lue par le chargeur."""
+    notes = _notes_gedcom(conn)
+    texte = _texte_des_notes(conn)
+    n = notes[(notes["fait"] != "(fiche)") & notes["date"].isna()].copy()
+    n["texte_note"] = [texte.get((a, b.strip("@")), b) if b.startswith("@") else b
+                       for a, b in zip(n["tree_id"], n["texte"])]
+    sel = n[n["texte_note"].str.contains(_ANNEE_DANS_TEXTE)].copy()
+    sel["valeur"] = sel["fait"] + " : " + sel["texte_note"].str.slice(0, 100)
+    return _rapport(sel, "Année seulement dans une note (information)", "gedcom NOTE", "evenement")
+
+
+def cause_seulement_y(conn):
+    """`CAUS Y` : la cause est seulement « Y » (information : pas une vraie cause)."""
+    ev = _evenements(conn)
+    sel = ev[ev["caus"] == "Y"].copy()
+    sel["valeur"] = sel["fait"] + " CAUS Y"
+    return _rapport(sel, "CAUS = Y (information)", "gedcom CAUS", "evenement")
 
 
 # ---------------------------------------------------------------------------
@@ -790,6 +1198,172 @@ def citations_my_assumption(conn):
     return _rapport(df, "Citations « My Assumption »", "link SOUR / sources.s_name", "source")
 
 
+def _arbres_ecartes(conn):
+    """Arbres retirés des vérifications qui comparent les arbres entre eux (les copies donneraient
+    des milliers de faux doublons)."""
+    return [] if _CACHE.get("_inclure_ignores") else ids_arbres_ignores(conn)
+
+
+def _citations(conn):
+    return _memo(conn, "gedcom", lambda: _lire_gedcom(conn))[2]
+
+
+def _notes_gedcom(conn):
+    return _memo(conn, "gedcom", lambda: _lire_gedcom(conn))[3]
+
+
+def _notes_partagees(conn):
+    """Les `NOTE` de la table `other` : (arbre, id, texte). Le texte vient du GEDCOM de la note."""
+    def calculer():
+        df = run_query(f"SELECT o_file AS tree_id, o_id AS record_id, o_gedcom FROM `{t('other')}` "
+                       f"WHERE o_type = 'NOTE'", conn=conn)
+        textes = []
+        for brut in df["o_gedcom"].fillna(""):
+            lignes = brut.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            morceaux = [re.sub(r"^0 @[^@]*@ NOTE ?", "", lignes[0])]
+            for ligne in lignes[1:]:
+                p = ligne.split(" ", 2)
+                if len(p) > 1 and p[1] in ("CONC", "CONT"):
+                    morceaux.append((p[2] if len(p) > 2 else "") if p[1] == "CONC"
+                                    else " " + (p[2] if len(p) > 2 else ""))
+            textes.append("".join(morceaux))
+        df["texte"] = textes
+        return df[["tree_id", "record_id", "texte"]]
+    return _memo(conn, "notes_partagees", calculer)
+
+
+def _texte_des_notes(conn):
+    n = _notes_partagees(conn)
+    return dict(zip(zip(n["tree_id"], n["record_id"]), n["texte"]))
+
+
+_JOURNAL_IMPORT = re.compile(r"^\s*(?:Records? not imported|Enregistrements? non import)", re.IGNORECASE)
+
+
+def notes_journal_d_import(conn):
+    """Notes qui sont le journal d'un import GEDCOM (« Records not imported into INDI... ») : pas de
+    l'information sur la personne. Une ligne par arbre (information)."""
+    n = _notes_partagees(conn)
+    sel = n[n["texte"].map(lambda x: bool(_JOURNAL_IMPORT.match(x)))]
+    total = n.groupby("tree_id").size()
+    par_arbre = sel.groupby("tree_id").size()
+    df = pd.DataFrame({"tree_id": par_arbre.index, "record_id": "-",
+                       "valeur": [f"{k} journaux sur {total[a]} notes" for a, k in par_arbre.items()]})
+    return _rapport(df, "Notes : journal d'import (information)", "other NOTE", "note")
+
+
+def renvois_de_notes_absents_de_link(conn):
+    """Renvois `NOTE @N1@` du GEDCOM (fiche ou événement) qui n'ont pas de ligne `NOTE` dans `link`."""
+    notes = _notes_gedcom(conn)
+    ptr = notes[notes["texte"].str.match(r"^@[^@]+@$")]
+    lk = run_query(f"SELECT l_file AS tree_id, l_from AS record_id, l_to AS cible FROM `{t('link')}` "
+                   f"WHERE l_type = 'NOTE'", conn=conn)
+    connus = set(zip(lk["tree_id"], lk["record_id"], lk["cible"]))
+    sel = ptr[pd.Series([(a, b, c.strip("@")) not in connus for a, b, c in
+                         zip(ptr["tree_id"], ptr["record_id"], ptr["texte"])], index=ptr.index, dtype=bool)].copy()
+    sel["valeur"] = sel["fait"] + " " + sel["texte"]
+    return _rapport(sel, "Renvoi de note absent de link", "gedcom NOTE / link", "note")
+
+
+def notes_jamais_citees(conn):
+    """Notes de la table `other` auxquelles aucune fiche ne renvoie (ni dans `link`), sans compter les
+    journaux d'import (information)."""
+    n = _notes_partagees(conn)
+    n = n[~n["texte"].map(lambda x: bool(_JOURNAL_IMPORT.match(x)))]
+    lk = run_query(f"SELECT l_file AS tree_id, l_to AS cible FROM `{t('link')}` WHERE l_type = 'NOTE'",
+                   conn=conn)
+    cites = set(zip(lk["tree_id"], lk["cible"]))
+    sel = n[pd.Series([(a, b) not in cites for a, b in zip(n["tree_id"], n["record_id"])],
+                      index=n.index, dtype=bool)].copy()
+    sel["valeur"] = sel["texte"].str.slice(0, 100)
+    return _rapport(sel, "Note jamais citée (information)", "other NOTE", "note")
+
+
+def notes_partagees_entre_arbres(conn, longueur=80):
+    """Même note (au moins `longueur` caractères) dans plus d'un arbre : une preuve que deux
+    arbres parlent des mêmes gens (information)."""
+    n = _notes_partagees(conn)
+    n = n[~n["tree_id"].isin(_arbres_ecartes(conn)) & (n["texte"].str.len() >= longueur)
+          & ~n["texte"].map(lambda x: bool(_JOURNAL_IMPORT.match(x)))].copy()
+    n["cle"] = n["texte"].str.casefold().str.split().str.join(" ")
+    lignes = []
+    for cle, g in n.groupby("cle"):
+        if g["tree_id"].nunique() > 1:
+            lignes.append({"tree_id": g["tree_id"].iloc[0], "record_id": g["record_id"].iloc[0],
+                           "valeur": f"{len(g)} notes dans {g['tree_id'].nunique()} arbres : {cle[:100]}"})
+    return _rapport(pd.DataFrame(lignes), "Note partagée entre arbres (information)", "other NOTE", "note")
+
+
+def _titres_sources(conn):
+    def calculer():
+        df = run_query(f"SELECT s_file AS tree_id, s_id AS source, s_name AS titre FROM `{t('sources')}`",
+                       conn=conn)
+        df["titre"] = df["titre"].fillna("")
+        return df
+    return _memo(conn, "titres_sources", calculer)
+
+
+def memes_sources_et_page_dans_deux_arbres(conn):
+    """Personnes de deux arbres différents qui citent le même titre de source, la même PAGE et le même
+    fait (naissance, baptême, décès, inhumation, mariage). Une ligne par (titre, page, fait) : bonne
+    preuve que les deux fiches parlent du même événement (information)."""
+    cit = _citations(conn)
+    cit = cit[cit["page"].notna() & cit["fait"].isin(["BIRT", "BAPM", "DEAT", "BURI", "MARR"])
+              & ~cit["tree_id"].isin(_arbres_ecartes(conn))].copy()
+    titres = _titres_sources(conn)
+    cit = cit.merge(titres, on=["tree_id", "source"])
+    cit["titre"] = cit["titre"].str.casefold().str.split().str.join(" ")
+    cit["page"] = cit["page"].str.casefold().str.split().str.join(" ")
+    cit = cit[(cit["titre"].str.count(r"[^\W\d_]") >= 10) & (cit["page"] != "")]   # titres vides écartés
+    cit = cit.drop_duplicates(["titre", "page", "fait", "tree_id", "record_id"])
+    lignes = []
+    for (titre, page, fait), g in cit.groupby(["titre", "page", "fait"]):
+        k = g["tree_id"].nunique()
+        if k < 2:
+            continue
+        n = len(g)
+        entre = n * (n - 1) // 2 - sum(m * (m - 1) // 2 for m in g.groupby("tree_id").size())
+        meme_date = 0
+        for d, h in g[g["date"].notna()].groupby("date"):
+            m = len(h)
+            meme_date += m * (m - 1) // 2 - sum(x * (x - 1) // 2 for x in h.groupby("tree_id").size())
+        lignes.append({"tree_id": g["tree_id"].iloc[0], "record_id": g["record_id"].iloc[0],
+                       "valeur": f"{entre} paires de fiches ({meme_date} avec la même date), "
+                                 f"{k} arbres : {fait} ; {titre[:50]} ; {page[:30]}"})
+    return _rapport(pd.DataFrame(lignes), "Même source et même page dans deux arbres (information)",
+                    "gedcom SOUR PAGE", "source")
+
+
+def sources_jamais_citees(conn):
+    """Sources que ni `link`, ni le GEDCOM des personnes et des familles ne citent."""
+    titres = _titres_sources(conn)
+    lk = run_query(f"SELECT l_file AS tree_id, l_to AS cible FROM `{t('link')}` WHERE l_type = 'SOUR'",
+                   conn=conn)
+    cit = _citations(conn)
+    cites = set(zip(lk["tree_id"], lk["cible"])) | set(zip(cit["tree_id"], cit["source"]))
+    sel = titres[pd.Series([(a, b) not in cites for a, b in zip(titres["tree_id"], titres["source"])],
+                           index=titres.index, dtype=bool)].copy()
+    sel["record_id"] = sel["source"]
+    sel["valeur"] = sel["titre"].str.slice(0, 100)
+    return _rapport(sel, "Source jamais citée", "sources", "source")
+
+
+def titres_de_sources_ecrits_de_plusieurs_facons(conn):
+    """Même titre de source écrit de plusieurs façons (accents, ponctuation, majuscules) : la clé garde
+    les chiffres (volume, années), donc deux volumes ne sont pas regroupés. Information."""
+    titres = _titres_sources(conn)
+    titres = titres[titres["titre"].str.strip() != ""].copy()
+    titres["cle"] = titres["titre"].map(lambda x: " ".join(re.sub(r"[^a-z0-9 ]", " ", _sans_accents(x)).split()))
+    lignes = []
+    for cle, g in titres.groupby("cle"):
+        ecritures = g["titre"].str.split().str.join(" ").value_counts()
+        if len(ecritures) > 1:
+            lignes.append({"tree_id": g["tree_id"].iloc[0], "record_id": g["source"].iloc[0],
+                           "valeur": f"{len(ecritures)} écritures : " + " | ".join(e[:70] for e in ecritures.index[:3])})
+    return _rapport(pd.DataFrame(lignes), "Titre de source écrit de plusieurs façons (information)",
+                    "sources.s_name", "source")
+
+
 # Les vérifications : (nom de l'onglet, fonction, exempte du filtre des arbres ignorés)
 VERIFICATIONS = [
     ("Lieux ~ dates", lieux_ressemblant_a_des_dates, False),
@@ -802,19 +1376,37 @@ VERIFICATIONS = [
     ("Prénoms @P.N.", prenoms_bouche_trou, False),
     ("Prénoms de remplacement", prenoms_de_remplacement, False),
     ("Prénoms vides", prenoms_vides, False),
+    ("Noms de famille tronqués", noms_de_famille_tronques, False),
+    ("Noms avec \\", noms_avec_barre_oblique_inverse, False),
+    ("Nom de famille dans prénoms", nom_de_famille_repete_dans_les_prenoms, False),
+    ("Prénoms répétés", prenoms_repetes, False),
+    ("Noms de famille proches", noms_de_famille_rares_proches_d_un_nom_courant, False),
+    ("Sexe contraire au prénom", sexe_contraire_au_prenom, False),
     ("Même nom + naissance", memes_noms_et_naissance_dans_un_arbre, False),
     ("Dates A OR B", dates_alternatives, False),
     ("Dates juliennes", dates_julien, False),
     ("Dates sans année", dates_sans_annee, False),
     ("Dates illisibles", dates_illisibles_autres, False),
     ("Lieux '?, , ,'", lieux_debutant_par_point_d_interrogation, False),
+    ("Lieux vides au milieu", lieux_composantes_vides_au_milieu, False),
     ("Lieux annotés", lieux_avec_annotation, False),
     ("Baptême dans lieu naissance", bapteme_dans_lieu_de_naissance, False),
     ("Baptême lu avant naissance", bapteme_recupere_avant_naissance, False),
+    ("Lieux ordre inverse", lieux_ordre_inverse, False),
+    ("Lieux plusieurs écritures", lieux_ecrits_de_plusieurs_facons, False),
+    ("Lieux anglais/français", lieux_anglais_et_francais, False),
+    ("Places non lieux", lieux_non_lieux_dans_places, False),
+    ("Places institutions", lieux_institutions, False),
+    ("Coordonnées douteuses", coordonnees_douteuses, False),
     ("Naissance en EVEN", naissances_seulement_en_even, False),
     ("EVEN Note", even_note_avec_date_ou_lieu, False),
     ("EVEN sans sens", even_sans_signification, False),
     ("DEAT sans date", deces_sans_date, False),
+    ("Événements avec ADDR", evenements_avec_adresse, False),
+    ("ADDR sans PLAC", adresse_sans_lieu, False),
+    ("Événement en double", meme_evenement_deux_fois, False),
+    ("Année dans une note", annee_seulement_dans_une_note, False),
+    ("CAUS = Y", cause_seulement_y, False),
     ("Son propre parent", personne_son_propre_parent, False),
     ("Mari = épouse", mari_egal_epouse, False),
     ("Couple en double", couples_en_double, False),
@@ -834,6 +1426,13 @@ VERIFICATIONS = [
     ("Marié < 12 ans", marie_avant_12_ans, False),
     ("Arbres copiés", arbres_copies, True),
     ("Citations My Assumption", citations_my_assumption, False),
+    ("Notes journal d'import", notes_journal_d_import, False),
+    ("Renvois de notes absents", renvois_de_notes_absents_de_link, False),
+    ("Notes jamais citées", notes_jamais_citees, False),
+    ("Notes partagées", notes_partagees_entre_arbres, False),
+    ("Même source et page", memes_sources_et_page_dans_deux_arbres, False),
+    ("Sources jamais citées", sources_jamais_citees, False),
+    ("Titres de sources", titres_de_sources_ecrits_de_plusieurs_facons, False),
 ]
 
 
@@ -844,6 +1443,7 @@ def executer(conn, inclure_ignores=False, verifications=VERIFICATIONS, afficher=
     (sauf pour la vérification des copies, qui sert justement à les repérer)."""
     ignores = [] if inclure_ignores else ids_arbres_ignores(conn)
     _CACHE.clear()
+    _CACHE["_inclure_ignores"] = inclure_ignores
     resultats = {}
     for nom_onglet, fonction, exempte in verifications:
         afficher(f"Vérification : {nom_onglet} ...")
@@ -867,7 +1467,11 @@ def main(argv=None):
                         help=f"garder aussi les arbres ignorés ({', '.join(ARBRES_IGNORES)})")
     args = parser.parse_args(argv)
 
-    with ouvrir_connexion(args.parquet, tables=TABLES_PAR_DEFAUT + ("sources",)) as conn:
+    supplementaires = ("sources", "other", "place_location")
+    if args.parquet:       # un export plus ancien peut ne pas avoir toutes les tables
+        supplementaires = tuple(x for x in supplementaires
+                                if (Path(args.parquet) / f"{t(x)}.parquet").is_file())
+    with ouvrir_connexion(args.parquet, tables=TABLES_PAR_DEFAUT + supplementaires) as conn:
         resultats = executer(conn, args.inclure_ignores)
     resume = [{"verification": nom, "nb_problemes": len(df)} for nom, df in resultats.items()]
 
