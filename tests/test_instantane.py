@@ -36,3 +36,24 @@ def test_ancien_instantane_sans_prenoms_ascendants(tmp_path, famille):
     pd.read_parquet(fichier).drop(columns=["prenoms_ascendants", "suffixe"]).to_parquet(fichier, index=False)
     lues = instantane.lire_instantane(dossier)
     assert len(lues) == 6 and all(p.prenoms_ascendants == () and p.suffixe == "" for p in lues)
+
+
+def test_lieux_manquants_ne_deviennent_pas_nan(tmp_path, famille):
+    """Un lieu absent (colonne parquet NaN/None) ne doit ni apparaître dans
+    `lieux` ni donner `nan` ; le lieu d'un mariage manquant reste None."""
+    import pandas as pd
+
+    famille[0].lieux = {"BIRT": "Village-Fictif, Test"}
+    famille[0].mariages = [{"annee": 1700, "conjoint": None, "conjoint_norm": None,
+                            "conjoint_id": None, "date": None, "lieu": None}]
+    dossier = instantane.ecrire_instantane(famille, tmp_path / "snap", source="test")
+    fichier = dossier / instantane.FICHIER_PERSONNES
+    df = pd.read_parquet(fichier)
+    df["lieu_BAPM"] = float("nan")          # colonne entièrement manquante (NaN)
+    df.to_parquet(fichier, index=False)
+    lues = {_cle(p): p for p in instantane.lire_instantane(dossier)}
+    for p in lues.values():
+        assert "BAPM" not in p.lieux
+        assert all(isinstance(v, str) and v != "nan" for v in p.lieux.values())
+        assert all(m["lieu"] is None for m in p.mariages if "lieu" in m)
+    assert lues[_cle(famille[0])].lieux == {"BIRT": "Village-Fictif, Test"}

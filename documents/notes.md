@@ -60,3 +60,6 @@ abraham mius d entremont de pleinmarais
 
 ## statistiques.md
 Regarde ce fichier pour voir les statistiques de personnes, par exemple la moyenne âge de naissance.
+## Lieux avec annotations
+Les champs lieu du GEDCOM (`PLAC`) contiennent parfois du texte qui n'est pas un lieu, surtout au début : « baptisé le 17 nov 1913, Village, Comté », « âgé de 3 mois, Village », « né le 6 août 1884, ... », « baptisé le 16 août, né hier, ... », « inhumée le 7 fév 1907 », ou seulement une date. Sur les données réelles : environ 2 500 des 39 500 lieux de naissance remplis (dont ~1 500 qui n'avaient rien d'autre), 71 lieux de baptême, ~650 de décès et ~45 de sépulture.
+Le chargeur (`donnees/personnes.py`) applique maintenant `nettoyer_lieu` (`commun/lieux.py`) aux lieux d'événements et de mariages : on retire seulement les segments séparés par des virgules qui sont clairement des annotations (bapt*, né/née, âgé/âge, cérémonies, inhumé, funérailles, « elle était âgée », « ... natum », ou une date seule). On ne récupère pas les dates. S'il ne reste rien, le lieu est absent (None). Les lieux sans annotation restent identiques. Il reste quelques cas non traités (« 8 mois et 27 jours, Village », « avant le recensement de 1752 »...), voir les chaînes qui contiennent encore un chiffre.

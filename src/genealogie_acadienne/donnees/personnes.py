@@ -34,6 +34,7 @@ import pandas as pd
 from ..commun.gedcom import Evenement, evenements_gedcom
 from ..commun.modele import Faits, Mariage, Personne, Proche
 from ..commun.noms import normaliser, prenoms_ascendants, suffixe_nom
+from ..commun.lieux import nettoyer_lieu
 from .db import run_query, t
 
 if TYPE_CHECKING:
@@ -358,7 +359,7 @@ def _mariages_lot(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict[s
             "conjoint_norm": normaliser(conjoint) if conjoint else None,
             "conjoint_id": _xref_ou_none(r.conjoint_id),
             "date": marr.get("date"),
-            "lieu": marr.get("lieu"),
+            "lieu": nettoyer_lieu(marr.get("lieu")),
         })
     return resultat
 
@@ -405,7 +406,7 @@ def _charger_arbre(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict[
             prenoms_ascendants=prenoms_ascendants(nom, nom_famille),
             suffixe=suffixe_nom(nom, nom_famille),
             dates={f: e["date"] for f, e in evenements.get(xref, {}).items() if e["date"]},
-            lieux={f: e["lieu"] for f, e in evenements.get(xref, {}).items() if e["lieu"]},
+            lieux={f: lieu for f, e in evenements.get(xref, {}).items() if (lieu := nettoyer_lieu(e["lieu"]))},
         )
         for xref, (nom, sexe, prenoms, nom_famille) in base.items()
     }
