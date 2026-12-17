@@ -33,7 +33,8 @@ import pandas as pd
 
 from ..commun.gedcom import Evenement, evenements_gedcom
 from ..commun.modele import Faits, Mariage, Personne, Proche
-from ..commun.noms import normaliser, prenoms_ascendants, suffixe_nom
+from ..commun.noms import (
+    NOMS_INCONNUS, PRENOMS_INCONNUS, normaliser_nom, prenoms_ascendants, suffixe_nom)
 from ..commun.dates import annee as annee_date
 from ..commun.lieux import date_bapteme, nettoyer_lieu
 from .db import run_query, t
@@ -43,9 +44,6 @@ if TYPE_CHECKING:
 
 # Faits datés qui concernent une personne
 FAITS_PERSONNE = ("BIRT", "BAPM", "CHR", "DEAT", "BURI")
-
-# Valeurs que WebTrees met dans n_givn / n_surn quand la partie est inconnue
-NOMS_INCONNUS = {"@P.N.", "@N.M."}
 
 # Nombre d'identifiants par requête `IN (...)`
 TAILLE_LOT_SQL = 500
@@ -134,12 +132,15 @@ def _grouper_xrefs(df: pd.DataFrame, cle: str, colonnes: tuple[str, ...]) -> dic
     return {k: _nettoyer_xrefs(v) for k, v in resultat.items()}
 
 
-def _partie_nom(valeur: Any) -> str:
-    """Une partie de nom (GIVN / SURN) nettoyée ; "" si vide ou inconnue."""
+def _partie_nom(valeur: Any, donnee: str = "nom") -> str:
+    """Une partie de nom (GIVN / SURN) nettoyée ; "" si vide ou inconnue
+    (`NOMS_INCONNUS`, et `PRENOMS_INCONNUS` pour un prénom : `donnee="prenom"`)."""
     if valeur is None or (isinstance(valeur, float) and pd.isna(valeur)):
         return ""
     valeur = " ".join(str(valeur).replace("/", " ").split())
-    return "" if valeur in NOMS_INCONNUS else valeur
+    if valeur in NOMS_INCONNUS or (donnee == "prenom" and valeur.casefold() in PRENOMS_INCONNUS):
+        return ""
+    return valeur
 
 
 def _base_lot(
@@ -162,7 +163,7 @@ def _base_lot(
         """, (tree_id, *morceau)
     df = _lire_par_morceaux(conn, sql_pour, xrefs)
     return _grouper_premier(
-        df, "xref", lambda r: (r.nom, r.sexe, _partie_nom(r.givn), _partie_nom(r.surn)))
+        df, "xref", lambda r: (r.nom, r.sexe, _partie_nom(r.givn, "prenom"), _partie_nom(r.surn)))
 
 
 def _autres_noms_lot(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict[str, list[str]]:
@@ -185,10 +186,10 @@ def _autres_noms_lot(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dic
 def _noms_alternatifs(nom: str, tous: list[str]) -> list[str]:
     """Les autres noms d'une personne : sans le nom principal, sans doublons
     (après normalisation), dans l'ordre."""
-    vus = {normaliser(nom)}
+    vus = {normaliser_nom(nom)}
     autres = []
     for n in tous:
-        cle = normaliser(n)
+        cle = normaliser_nom(n)
         if cle and cle not in vus:
             vus.add(cle)
             autres.append(n)
@@ -309,7 +310,7 @@ def _naissances_lot(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict
         """, (tree_id, *morceau)
     df = _lire_par_morceaux(conn, sql_pour, xrefs)
     return _grouper_premier(df, "xref", lambda r: {
-        "nom": r.nom, "nom_norm": normaliser(r.nom), "naissance": _annee(r.naissance),
+        "nom": r.nom, "nom_norm": normaliser_nom(r.nom), "naissance": _annee(r.naissance),
         "person_id": str(r.xref),
     })
 
@@ -357,7 +358,7 @@ def _mariages_lot(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict[s
         resultat.setdefault(r.xref, []).append({
             "annee": annees.get(r.fam),
             "conjoint": conjoint,
-            "conjoint_norm": normaliser(conjoint) if conjoint else None,
+            "conjoint_norm": normaliser_nom(conjoint) if conjoint else None,
             "conjoint_id": _xref_ou_none(r.conjoint_id),
             "date": marr.get("date"),
             "lieu": nettoyer_lieu(marr.get("lieu")),
@@ -414,7 +415,7 @@ def _charger_arbre(conn: Connexion, tree_id: int, xrefs: Iterable[str]) -> dict[
             tree_id=tree_id,
             person_id=xref,
             nom_complet=nom,
-            nom_norm=normaliser(nom),
+            nom_norm=normaliser_nom(nom),
             sexe=sexe,
             faits=faits_de(xref, dates_tous[xref]),
             mariages=mariages.get(xref, []),

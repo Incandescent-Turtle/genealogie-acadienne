@@ -98,8 +98,38 @@ MOTS_VIDES_ALIAS = {"aussi", "soit"}
 
 # Valeurs mises à la place d'un nom inconnu (« ? SANS NOM », « @N.N. », « anonyme »...) :
 # ce sont des données manquantes, jamais un prénom ni un nom de famille.
-MOTS_INCONNU = {"sans", "nom", "nn", "unknown", "inconnu", "inconnue", "anonyme",
-                "anonymous", "unk"}
+# Une seule source de vérité, utilisée par le chargeur (`donnees.personnes`), `donnees.noms`
+# et `retirer_inconnus`.
+#  - NOMS_INCONNUS : marqueurs complets (comparés tels quels) dans n_givn / n_surn / n_full
+#    (« @P.N. » prénom inconnu, « @N.N. » et « @N.M. » nom de famille inconnu) ;
+#  - PRENOMS_INCONNUS : prénoms de remplacement (comparés sans la casse) : traités comme absents ;
+#  - MOTS_INCONNU : mots normalisés d'un nom inconnu (pour `est_inconnu`, `tokens_prenoms`).
+NOMS_INCONNUS = {"@P.N.", "@N.N.", "@N.M.", "? SANS NOM", "?"}
+PRENOMS_INCONNUS = {"anonyme", "anonymous", "unknown", "inconnu", "inconnue", "?"}
+MOTS_INCONNU = (PRENOMS_INCONNUS - {"?"}) | {"sans", "nom", "nn", "unk"}
+
+_RE_INCONNUS = re.compile(
+    r"@[PNM]\.[NM]\.|\?\s*SANS\s+NOM\b|(?<![\w?])\?(?![\w?])", re.IGNORECASE)
+_RE_PRENOMS_INCONNUS = re.compile(
+    r"(?<!\w)(?:" + "|".join(sorted(p for p in PRENOMS_INCONNUS if p != "?")) + r")(?!\w)",
+    re.IGNORECASE)
+
+
+def retirer_inconnus(texte: str | None) -> str:
+    """Le nom sans ses marqueurs d'inconnu : « Alice @N.N. » -> « Alice »,
+    « anonyme Doucet » -> « Doucet », « anonyme ? SANS NOM » -> « ».
+    Le reste du texte n'est pas modifié (espaces compactés)."""
+    if not texte:
+        return ""
+    texte = _RE_INCONNUS.sub(" ", str(texte))
+    return " ".join(_RE_PRENOMS_INCONNUS.sub(" ", texte).split())
+
+
+def normaliser_nom(texte: str | None) -> str:
+    """`normaliser(retirer_inconnus(texte))` : le `nom_norm` d'une personne.
+    Vide si le nom n'est fait que de marqueurs d'inconnu (donc pas regroupé avec les autres)."""
+    return normaliser(retirer_inconnus(texte))
+
 
 # Numéraux : chiffres et ordinaux (1er, 2nd, #2) et chiffres romains en MAJUSCULES
 # (« Charles II »), qui ne sont pas des prénoms. Écartés, non conservés.

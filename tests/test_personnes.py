@@ -54,6 +54,29 @@ def test_parties_inconnues_vides():
     from genealogie_acadienne.donnees.personnes import _partie_nom
     assert _partie_nom("@P.N.") == "" and _partie_nom(None) == ""
     assert _partie_nom(" Jean  Baptiste ") == "Jean Baptiste"
+    assert _partie_nom("@N.N.") == "" and _partie_nom("? SANS NOM") == ""
+    assert _partie_nom("Anonyme", "prenom") == "" and _partie_nom("Unknown", "prenom") == ""
+    assert _partie_nom("Anonyme") == "Anonyme"  # seulement inconnu comme prénom
+
+
+def test_noms_inconnus_retires_du_nom_norm():
+    conn = fausse_base.creer()
+    for xref, full, givn, surn in [
+        ("I1", "Alice @N.N.", "Alice", "@N.N."),
+        ("I2", "anonyme @N.N.", "anonyme", "@N.N."),
+        ("I3", "Unknown Saulnier", "Unknown", "Saulnier"),
+        ("I4", "@P.N. Saulnier", "@P.N.", "Saulnier"),
+    ]:
+        conn.execute("UPDATE wt_name SET n_full=?, n_givn=?, n_surn=? WHERE n_id=? AND n_num=0",
+                     (full, givn, surn, xref))
+    gens = donnees_personnes.charger_groupe(conn, [(1, f"I{i}") for i in range(1, 8)])
+    assert (gens[(1, "I1")].nom_norm, gens[(1, "I1")].nom_famille) == ("alice", "")
+    assert (gens[(1, "I2")].nom_norm, gens[(1, "I2")].prenoms, gens[(1, "I2")].nom_famille) == ("", "", "")
+    assert (gens[(1, "I3")].nom_norm, gens[(1, "I3")].prenoms) == ("saulnier", "")
+    assert gens[(1, "I4")].nom_norm == "saulnier"
+    assert gens[(1, "I5")].nom_norm == "anne comeau"
+    # le nom complet d'origine est conservé
+    assert gens[(1, "I2")].nom_complet == "anonyme @N.N."
 
 
 def test_dates_completes_et_lieux(gens):

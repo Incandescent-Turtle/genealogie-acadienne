@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..commun.noms import normaliser
+from ..commun.noms import NOMS_INCONNUS, normaliser_nom
 from .db import run_query, t
 
 if TYPE_CHECKING:
@@ -60,7 +60,7 @@ def charger_personnes(conn: Connexion | None = None) -> pd.DataFrame:
         print(f"{avant - len(df)} personnes ignorées "
               f"(arbres {', '.join(ARBRES_IGNORES)}).")
 
-    df["nom_norm"] = df["nom_complet"].map(normaliser)
-    # WebTrees met « @N.M. » quand le nom de famille est inconnu
-    df["nom_famille"] = df["nom_famille"].where(df["nom_famille"] != "@N.M.", None)
+    df["nom_norm"] = df["nom_complet"].map(normaliser_nom)
+    # WebTrees met « @N.N. » (ou « ? SANS NOM »...) quand le nom de famille est inconnu
+    df["nom_famille"] = df["nom_famille"].where(~df["nom_famille"].isin(NOMS_INCONNUS), None)
     return df

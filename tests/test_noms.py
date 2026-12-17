@@ -195,3 +195,26 @@ def test_titres_ambigus_gardes_ailleurs_qu_en_tete():
     # saint / sainte jamais retirés
     assert tokens_prenoms("Marie Sainte Faux", "Faux") == {"marie", "sainte"}
     assert tokens_prenoms("Sr. SAINTE-VÉNÉRANDE", "SAINTE-VÉNÉRANDE") == frozenset()
+
+
+def test_retirer_inconnus_et_normaliser_nom():
+    from genealogie_acadienne.commun.noms import normaliser_nom, retirer_inconnus
+    assert retirer_inconnus("Alice @N.N.") == "Alice"
+    assert retirer_inconnus("@P.N. Saulnier") == "Saulnier"
+    assert retirer_inconnus("anonyme Doucet") == "Doucet"
+    assert retirer_inconnus("Unknown @N.N.") == ""
+    assert retirer_inconnus("Emilie ? SANS NOM") == "Emilie"
+    assert retirer_inconnus("Marguerite ? SANS NOM de Saint-Étienne") == "Marguerite de Saint-Étienne"
+    assert retirer_inconnus("Jean Babin") == "Jean Babin"
+    assert normaliser_nom("Alice @N.N.") == "alice"
+    assert normaliser_nom("anonyme @N.N.") == "" and normaliser_nom(None) == ""
+    # un nom qui contient seulement un mot proche n'est pas touché
+    assert normaliser_nom("Anonymes Dupuis") == "anonymes dupuis"
+
+
+def test_noms_vides_pas_regroupes():
+    from genealogie_acadienne.commun.noms import normaliser_nom
+    df = pd.DataFrame({"tree_id": [1, 2], "person_id": ["A", "B"],
+                       "nom_complet": ["anonyme @N.N.", "@P.N. @N.N."],
+                       "nom_norm": [normaliser_nom("anonyme @N.N."), normaliser_nom("@P.N. @N.N.")]})
+    assert trouver_noms_partages(df).empty
