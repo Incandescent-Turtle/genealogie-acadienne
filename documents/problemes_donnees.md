@@ -16,6 +16,9 @@ genealogie-erreurs --parquet data/parquet                  # arbres gardés
 genealogie-erreurs --parquet data/parquet --inclure-ignores # tous les arbres
 ```
 
+L'export Parquet doit contenir aussi les tables `wt_sources`, `wt_other` (notes) et `wt_place_location` (coordonnées) ;
+sans elles, les vérifications qui les lisent affichent une erreur et ne trouvent rien.
+
 Le fichier `erreurs_a_corriger.txt` donne le résumé, puis les cas (les 2 000 premiers de chaque
 vérification ; le résumé donne le total). Les lignes marquées « (information) » ne sont pas des
 erreurs de saisie mais des particularités à connaître.
@@ -31,7 +34,12 @@ même quand le chargeur le corrige.
 | `_UID`, `REFN`, soundex trompeurs | — | — | non corrigé : à ne pas utiliser |
 | Nom de famille `@N.N.` | 440 | Noms de famille @N.N. | `NOMS_INCONNUS` |
 | Prénom `@P.N.` | 351 | Prénoms @P.N. | `NOMS_INCONNUS` |
-| Prénom de remplacement (« anonyme »…) | 675 | Prénoms de remplacement | `PRENOMS_INCONNUS` |
+| Prénom de remplacement (« anonyme »…) | 689 | Prénoms de remplacement | `PRENOMS_INCONNUS` |
+| Nom de famille tronqué par un point (« PROV. ») | 44 | Noms de famille tronqués | non corrigé : erreur à signaler |
+| Barre oblique inverse dans le nom (`WHITE\RAMEY`) | 27 | Noms avec \ | non corrigé : seulement dans le GEDCOM |
+| Nom de famille répété comme dernier prénom / prénom répété | 22 / 4 | Nom de famille dans prénoms, Prénoms répétés | non corrigé : erreur à signaler |
+| Nom de famille à une lettre d'un nom courant (information) | 38 | Noms de famille proches | non corrigé : parfois un vrai nom |
+| Sexe contraire au prénom (information) | 88 | Sexe contraire au prénom | non corrigé : erreur à signaler |
 | Noms avec chiffres | 16 | Noms ~ chiffres | non corrigé : erreur à signaler |
 | Même nom et même naissance dans un arbre | 872 groupes | Même nom + naissance | non corrigé : doublons à signaler |
 | Date « A OR B » | 309 | Dates A OR B | `analyser_date` |
@@ -44,9 +52,20 @@ même quand le chargeur le corrige.
 | `EVEN` de type Note avec date ou lieu | 2 016 | EVEN Note | non corrigé : texte libre |
 | `DEAT` sans date | 120 839 | DEAT sans date | non corrigé : voulu (sens « décédé ») |
 | Lieu commençant par « ?, , , » | 21 702 | Lieux '?, , ,' | `nettoyer_lieu` |
-| Lieu avec annotation | 3 332 | Lieux annotés | `nettoyer_lieu` (`commun/lieux.py`) |
+| Lieu avec composantes vides au milieu | 4 629 | Lieux vides au milieu | `nettoyer_lieu` |
+| Lieu avec annotation | 3 350 | Lieux annotés | `nettoyer_lieu` (`commun/lieux.py`) |
 | Date de baptême dans le lieu de naissance | 2 428 (1 760 récupérables) | Baptême dans lieu naissance | `date_bapteme` / `analyser_lieu` (`commun/lieux.py`), appliqué dans `donnees/personnes.py` |
 | Lieu qui ressemble à une date / contient des chiffres | 2 330 / 1 240 | Lieux ~ dates, Lieux ~ chiffres | non corrigé : table `places`, sans effet sur le chargeur |
+| Lieu écrit du grand au petit (« Acadie, Port-Royal ») | 434 lieux (16 283 événements) | Lieux ordre inverse | non corrigé : pas de table de lieux |
+| Même lieu écrit de plusieurs façons (information) | 991 groupes | Lieux plusieurs écritures | non corrigé : pas de table d'alias |
+| Lieu anglais et français (information) | 9 paires | Lieux anglais/français | non corrigé : pas de table d'alias |
+| Élément de `places` qui n'est pas un lieu | 4 968 | Places non lieux | non corrigé : le chargeur lit les `PLAC` |
+| Cimetière, hôpital, église comme lieu (information) | 2 132 | Places institutions | non corrigé : voulu |
+| Coordonnées douteuses (`place_location`) | 21 | Coordonnées douteuses | non corrigé : à signaler |
+| Événement avec un bloc `ADDR` (information) | 12 327 (0 sans `PLAC`) | Événements avec ADDR, ADDR sans PLAC | non corrigé : toujours accompagné d'un `PLAC` |
+| Même événement deux fois avec deux dates | 29 | Événement en double | non corrigé : le chargeur garde le premier |
+| Année seulement dans la note d'un événement sans date (information) | 797 | Année dans une note | non corrigé : texte libre |
+| `CAUS Y` (information) | 44 070 | CAUS = Y | non corrigé : pas une cause |
 | Personne parente d'elle-même | 1 | Son propre parent | non corrigé : erreur à signaler |
 | Mari = épouse, couple en double | 0, 0 | Mari = épouse, Couple en double | — (rien à corriger) |
 | Conjoint de sexe inattendu ou inconnu | 37 | Sexe du conjoint | non corrigé : erreur à signaler |
@@ -63,6 +82,12 @@ même quand le chargeur le corrige.
 | Inhumation avant le décès | 47 | Inhumation avant décès | non corrigé : erreur à signaler |
 | Marié à plus de 90 ans / à moins de 12 ans | 13 / 88 | Marié > 90 ans, Marié < 12 ans | non corrigé : erreur à signaler |
 | Source « My Assumption » | 12 678 citations | Citations My Assumption | non corrigé : à pondérer |
+| Note qui est un journal d'import (information) | 71 785 sur 113 600 notes | Notes journal d'import | non corrigé : à ignorer |
+| Note jamais citée (information) | 5 043 | Notes jamais citées | non corrigé : voulu |
+| Note partagée entre arbres (≥ 80 caractères) (information) | 107 textes | Notes partagées | non corrigé : preuve possible |
+| Même source et même page dans deux arbres (information) | 1 639 groupes | Même source et page | non corrigé : preuve possible |
+| Source jamais citée | 4 388 sur 6 978 | Sources jamais citées | non corrigé : voulu |
+| Titre de source écrit de plusieurs façons (information) | 56 groupes | Titres de sources | non corrigé : à regrouper par volume |
 
 « Erreur à signaler » veut dire que la donnée est fausse dans la base : on ne la devine pas dans le
 chargeur, on la rapporte au Centre acadien.
@@ -131,11 +156,15 @@ passaient comme de vrais noms (« marie n n »).
 
 ### 3.2 Prénom de remplacement (675)
 
-Des prénoms qui n'en sont pas : « anonyme » (657), « unknown » (9), « ? » (7), « inconnue » (1),
-« inconnu » (1).
+Des prénoms qui n'en sont pas : « anonyme » (657), « unknown » (9), « ? » (7), « anonyne » (4, faute de frappe),
+« anonymes » (2), « non identifiée » (2), « épouse non identifiée » (2), et un cas chacun de « anonymous »,
+« non identidiée », « père inconnu », « fille (filia) », « inconnue » et « inconnu » : 689 au total.
+Seule la valeur entière du prénom compte (casse ignorée) : « Fille » ou « Anonymes » dans un vrai nom ou prénom
+restent des noms, et les mentions comme « anonyme (amérindienne) » ne sont pas retirées.
 
 **Vérification :** *Prénoms de remplacement*. **Correction :** `PRENOMS_INCONNUS` (`commun/noms.py`),
-appliqué par `_partie_nom(..., donnee="prenom")`. Sans prénom du tout (champ vide) : 0 cas (*Prénoms vides*).
+appliqué par `_partie_nom(..., donnee="prenom")`. Dans `retirer_inconnus`, seuls les mots seuls
+(« anonyme », « unknown »...) sont retirés du nom complet (`_MOTS_PRENOM_INCONNU`). Sans prénom du tout (champ vide) : 0 cas (*Prénoms vides*).
 
 ### 3.3 Noms avec des chiffres (16)
 
@@ -151,6 +180,44 @@ sûrement des doublons dans l'arbre. Les autres sont souvent des homonymes (cous
 
 **Vérification :** *Même nom + naissance*. **Correction :** non corrigé : les doublons à l'intérieur
 d'un arbre sont à signaler ; l'appariement du projet les traite comme des paires ordinaires.
+
+### 3.5 Nom de famille tronqué par un point (44)
+
+Des noms coupés et terminés par un point : « PROV. », « LEVAS. », « Marguerite La Madel. ». Les initiales seules
+(« M. ») et « Jr. » / « Sr. » ne comptent pas.
+
+**Vérification :** *Noms de famille tronqués*. **Correction :** non corrigé : erreur à signaler (on ne devine pas
+le nom entier).
+
+### 3.6 Barre oblique inverse dans le nom (27)
+
+`1 NAME Georgene /WHITE\RAMEY/` : deux noms de famille séparés par `\`. On la trouve seulement dans le GEDCOM de la fiche
+(la table `name` ne l'a pas). Elle sépare aussi des prénoms (`'Anaïs\Anésie'`).
+
+**Vérification :** *Noms avec \*. **Correction :** non corrigé : seulement dans le GEDCOM, que le chargeur ne relit pas
+pour les noms.
+
+### 3.7 Nom de famille ou prénom répété (22 et 4)
+
+Le nom de famille est aussi le dernier prénom (`Walter Trask` / `Trask`, 22), ou le même prénom deux fois de suite
+(`Marie Marie`, `J. J.`, 4). Les répétitions dans les parenthèses des surnoms (`Joseph Patient (Jean Patient)`) ne comptent pas.
+
+**Vérifications :** *Nom de famille dans prénoms*, *Prénoms répétés*. **Correction :** non corrigé : erreur à signaler.
+
+### 3.8 Nom de famille à une lettre d'un nom courant (38) (information)
+
+Un nom de famille porté par une seule personne, à une lettre près d'un nom de 500 personnes ou plus (`COMAU` /
+COMEAU, `SAULNIR` / Saulnier, `Ducet` / Doucet). Beaucoup sont des fautes de frappe, mais certains sont de vrais noms
+(`Sabin` / Babin, `Herbert` / Hébert, `Richards` / Richard) : on ne corrige pas par distance d'édition.
+
+**Vérification :** *Noms de famille proches*. **Correction :** non corrigé : à vérifier à la main.
+
+### 3.9 Sexe contraire au prénom (88) (information)
+
+Un premier prénom porté par au moins 200 personnes, dont 99 % ou plus du même sexe, et une personne de l'autre sexe
+(« Joseph Mignault » inscrit F). Parfois c'est vrai : 34 sont « Jean » (un prénom de femme en anglais).
+
+**Vérification :** *Sexe contraire au prénom*. **Correction :** non corrigé : erreur à signaler.
 
 ## 4. Dates
 
@@ -211,6 +278,34 @@ Presque toutes les fiches ont un `1 DEAT` ; seules 14 % ont une date. Un `DEAT` 
 
 **Vérification :** *DEAT sans date*. **Correction :** non corrigé : voulu ; on regarde la date, pas la présence.
 
+### 5.5 Événements avec un bloc `ADDR` (12 327) (information)
+
+Un `2 ADDR` avec `3 CITY`, `3 STAE`, `3 CTRY` sous un événement : mariage 3 499, naissance 3 228, baptême 2 229,
+décès 1 904, inhumation 1 138, `EVEN` 306. Le chargeur lit seulement `PLAC`. **Aucun de ces événements n'est sans `PLAC`**
+(0 sur 12 327) : l'adresse répète le lieu (`PLAC Acadie, Port-Royal` avec `CITY Port-Royal`). Un repli sur `ADDR`
+ne ferait donc rien gagner.
+
+**Vérifications :** *Événements avec ADDR*, *ADDR sans PLAC*. **Correction :** non corrigé : sans objet.
+
+### 5.6 Même événement deux fois avec deux dates (29)
+
+Deux `BAPM` (18) ou deux `BURI` (11) sur la même fiche, avec des dates différentes (`BAPM : 23 OCT 1907 / 5 NOV 1907`,
+une fois `10 FEB 1864 / 10 FEB 1964`). Le chargeur garde le premier. Il n'y a ni double `BIRT` avec deux dates, ni double `DEAT`.
+
+**Vérification :** *Événement en double*. **Correction :** non corrigé : on ne devine pas laquelle est juste.
+
+### 5.7 Année seulement dans la note d'un événement sans date (797) (information)
+
+Un événement sans `DATE` dont la note donne une année : `BIRT` avec « Selon Placide Gaudet, il est né en 1847 ». La note est
+dans la fiche ou dans une note partagée. Des années qui n'en sont pas (pages, siècles) sont comptées aussi.
+
+**Vérification :** *Année dans une note*. **Correction :** non corrigé : texte libre.
+
+### 5.8 `CAUS Y` (44 070) (information)
+
+La « cause » de l'événement est seulement « Y » : aucune vraie cause. **Vérification :** *CAUS = Y*.
+**Correction :** non corrigé : sans objet.
+
 ## 6. Lieux
 
 Le `PLAC` est du texte libre (11 519 chaînes différentes, 1 à 9 niveaux) : le même lieu s'écrit de
@@ -223,13 +318,17 @@ naissance 8 141, baptême 6 205, mariage 3 499, décès 2 091, inhumation 1 609,
 lieu rempli sur cinq).
 
 **Vérification :** *Lieux '?, , ,'*. **Correction :** `nettoyer_lieu` (`commun/lieux.py`)
-retire les composantes vides et « ? ».
+retire les composantes vides et « ? ». Les composantes vides **au milieu** (`Digby, , , , , Meteghan, Nouvelle-Écosse`)
+sont 4 629 de plus (baptême 1 653, naissance 1 557, mariage 905, décès 258, inhumation 251, `EVEN` 5) ; vérification
+*Lieux vides au milieu*, même correction.
 
-### 6.2 Annotations dans le lieu (3 332)
+### 6.2 Annotations dans le lieu (3 350)
 
-Du texte qui n'est pas un lieu, surtout au début : `âgé de 3 mois, Plympton…`, `né le 30 nov 1855,
+Du texte qui n'est pas un lieu (sans compter les composantes vides ci-dessus), surtout au début : `âgé de 3 mois, Plympton…`, `né le 30 nov 1855,
 paroisse St. Michel…`, `inhumée le 7 fév 1907`, du latin du registre (`natum`). Par événement :
-naissance 2 523, décès 647, baptême 71, inhumation 43, `EVEN` 42, mariage 6. Tout ce qui lit le texte
+naissance 2 527, décès 653, baptême 71, `EVEN` 44, inhumation 43, mariage 12. Les débuts ajoutés au dernier relevé :
+`àgé` et `¸agé` (fautes pour « âgé »), `il fut déporté…`, `lors de son mariage…`, `71 when she died`, `tué en guerre`,
+`il avait 26 ans` (18 événements de plus). Tout ce qui lit le texte
 du lieu (comparaison, plongements, invites) voit ces annotations, et changer les dates ne les change pas.
 
 **Vérification :** *Lieux annotés*. **Correction :** `nettoyer_lieu` (`commun/lieux.py`), appliquée aux
@@ -252,6 +351,70 @@ comme « Grand-Pré 1755 » y est une erreur de saisie.
 
 **Vérifications :** *Lieux ~ dates*, *Lieux ~ chiffres*. **Correction :** non corrigé : le chargeur lit
 les `PLAC` du GEDCOM, pas cette table.
+
+### 6.5 Lieu écrit du grand au petit (434 lieux, 16 283 événements)
+
+Le GEDCOM écrit le plus petit lieu d'abord (`Meteghan, Digby, Nouvelle-Écosse`). Ici la première composante est un pays,
+une province ou un comté et une autre ne l'est pas : `Acadie, Port-Royal` (1 065 événements), `CANADA, Abram's River,
+Nouvelle-Écosse`. C'est 5,1 % des 8 449 lieux différents et 14,1 % des 115 466 événements qui ont un lieu. La mesure est prudente
+(une courte liste de grandes divisions). Un relevé à la main avait donné environ 24 % avec une autre définition : le
+script ne le retrouve pas.
+
+**Vérification :** *Lieux ordre inverse*. **Correction :** non corrigé : sans table de lieux, on ne sait pas lequel est la ville.
+
+### 6.6 Le même lieu écrit de plusieurs façons (991 groupes) (information)
+
+Accents, majuscules, traits d'union, « St / Ste / Saint », « comté de X » ou « X » seul. La clé de regroupement (`_cle_lieu`)
+efface accents, majuscules, traits, « comté de » et « County ». Plus grands groupes :
+
+| Groupe | Écritures | Événements |
+| --- | ---: | ---: |
+| Sainte-Anne-du-Ruisseau, (comté de) Yarmouth, Nouvelle-Écosse | 7 | 6 669 |
+| Pointe-de-l'Église, (comté de) Digby | 4 | 3 039 |
+| Meteghan, (comté de) Digby | 4 | 3 014 |
+| paroisse Saint-Michel, Wedgeport | 3 | 2 757 |
+| Saulnierville, (comté de) Digby | 2 | 2 690 |
+| Port-Royal / Port Royal, Acadie | 2 | 2 408 |
+| Plympton, (comté de) Digby | 3 | 2 192 |
+| Saint-Bernard, Digby (`St. bernard`, `Saint Bernard`…) | 5 | 2 131 |
+
+**Anglais et français (9 paires connues).** Salmon River 3 774 / Rivière-aux-Saumons 1 597 ; Church Point 132 /
+Pointe-de-l'Église 5 530 ; Lower East Pubnico 13 / Pubnico-Est 133 ; West Pubnico 33 / Pubnico-Ouest 2 167 ; Nova Scotia
+4 783 / Nouvelle-Écosse 84 435 ; New Brunswick 27 / Nouveau-Brunswick 615 ; United States 210 / États-Unis 3 675 ;
+England 9 / Angleterre 133 ; Louisiana 44 / Louisiane 738 (nombre de lieux qui ont cette composante). La liste est un
+exemple (`PAIRES_ANGLAIS_FRANCAIS`), pas une table d'alias.
+
+**Attention : ne pas fusionner par distance d'édition.** Yarmouth / Dartmouth, Acadie / Tracadie et Pubnico-Est /
+Pubnico-Ouest sont à une ou deux lettres d'écart mais sont des lieux différents. Un regroupement sûr passe par une clé sur
+la forme (ci-dessus) ou par une table d'alias faite à la main.
+
+**Vérifications :** *Lieux plusieurs écritures*, *Lieux anglais/français*. **Correction :** non corrigé : pas de table d'alias.
+
+### 6.7 Éléments de `places` qui ne sont pas des lieux (4 968) ; institutions (2 132)
+
+Dans `wt_places`, des éléments qui sont des annotations (`baptisé le 23 mai 1705`, `âgée de 64 ans`, « ? ») : ce sont des
+erreurs de saisie. D'autres sont un cimetière, un hôpital, une église ou un salon funéraire (`Yarmouth Regional Hospital`,
+`St. Peter's Roman Catholic Church Cemetery`) : des lieux précis, pas des villes, qui changent la hiérarchie (information).
+
+**Vérifications :** *Places non lieux*, *Places institutions*. **Correction :** non corrigé : le chargeur lit les `PLAC` du
+GEDCOM, que `nettoyer_lieu` nettoie déjà.
+
+### 6.8 Coordonnées douteuses (21)
+
+Dans `wt_place_location` (41 652 lieux avec coordonnées) : latitude négative ou impossible, longitude exactement 0, longitude
+positive pour un lieu d'Amérique du Nord. Les lignes :
+
+| id | Lieu | Latitude ; longitude | Problème |
+| ---: | --- | --- | --- |
+| 1 | FRANCE | 46,0977 ; 0,0 | longitude 0 |
+| 2033 | Port-Royal | −65,5153 ; 44,7417 | permutées (devraient être 44,74 ; −65,52) |
+| 23523 | Îles de la Madeleine, Quebec | −61,91 ; 0,0 | la longitude est dans la latitude, latitude manquante |
+| 49801 | Basse-Normandie, FRANCE | −1,1485 ; 48,9519 | permutées |
+| 51097 | Saint-Nicolas-près-Granville, Manche | 488 355 ; −1,5672 | latitude impossible (48,8355 avec la virgule déplacée ?) |
+| 16073 | Fort McMurray, Alberta | 13,0 ; 56,728 | latitude fausse, longitude positive |
+| 49865, 49964, 50072, 50099, 50373, 50459, 50533, 50556, 51237, 51354, 51355, 51372, 51557, 51600, 51701 | 15 communes du Calvados et de l'Orne | 48,5 à 49,3 ; 0,0 | longitude 0 (valeur manquante) |
+
+**Vérification :** *Coordonnées douteuses*. **Correction :** non corrigé : à signaler ; la bibliothèque ne lit pas les coordonnées.
 
 ## 7. Familles et liens
 
@@ -312,6 +475,59 @@ de moins de 12 ans) : ces derniers sont comptés à part ci-dessus.
 
 **Vérification :** *Citations My Assumption* (le nombre par arbre). **Correction :** non corrigé : à
 pondérer par la personne qui utilise la donnée.
+
+### 9.1 Notes
+
+Les notes sont des fiches `NOTE` de la table `other` (113 600 sur les arbres gardés), reliées aux personnes et aux
+événements par des renvois `NOTE @N12@` (fiche ou événement).
+
+- **Journaux d'import (71 785 sur 113 600, soit 63,2 %).** Des notes créées par l'import Gramps : « Records not imported
+  into INDI (individual) Gramps ID 50 : Line ignored as not understood… » (ou « Enregistrements non importés… »). Elles
+  viennent de 10 arbres (de 2 130 à 13 457 par arbre) et ne disent rien sur la personne. **À ignorer.** Vérification :
+  *Notes journal d'import*.
+- **Renvois.** Tous les renvois de notes du GEDCOM (36 763 distincts, dont 36 726 sous un événement) ont une ligne `NOTE`
+  dans `link`, y compris au niveau de l'événement : 0 renvoi absent (*Renvois de notes absents*). Un relevé à la main
+  disait que les notes d'événement n'étaient que dans le GEDCOM : ce n'est pas vrai.
+- **Notes jamais citées : 5 043** (hors journaux d'import), des notes que ni `link` ni une fiche ne citent (*Notes jamais
+  citées*, information).
+- **Notes partagées entre arbres : 107 textes** d'au moins 80 caractères (hors copies), 366 notes en tout ; surtout des
+  notes de source (`_subq`, `_bibl`) ou « Selon… » copiées d'un arbre à l'autre (*Notes partagées*, information) : elles
+  disent que deux arbres citent la même chose.
+
+**Correction :** non corrigé : à filtrer par la personne qui utilise les notes (les journaux d'import d'abord).
+
+### 9.2 Sources citées, jamais citées, écrites de plusieurs façons
+
+- **Jamais citées : 4 388 sources sur 6 978** (63 %), vérifiées dans `link` **et** dans le GEDCOM des personnes et des
+  familles (*Sources jamais citées*). Par exemple, `Stephen White, Dictionnaire généalogique…` est dans de nombreux arbres sans être citée.
+- **Écrites de plusieurs façons : 56 titres** (accents, majuscules, ponctuation : `1871 recensement` / `1871 Recensement`).
+  La clé garde les chiffres, donc deux volumes (`vol. 1`, `vol. 2`) ou deux années ne sont pas regroupés (*Titres de
+  sources*, information). Il y a aussi des titres vides (`"" ( , ).`) : des sources sans titre.
+- **Même source, même page, même fait, dans deux arbres : 1 639 groupes** (`(titre, page, fait)`, hors copies), avec
+  228 088 paires de fiches de deux arbres différents, dont 696 avec la même date (*Même source et page*). Preuve que deux
+  fiches parlent du même événement, utile pour trouver des doublons. Les 228 088 paires sont une borne haute : quelques
+  pages très citées (par exemple « registre #2 ») donnent des groupes de plusieurs centaines de fiches ; les 696 paires avec
+  la même date sont la preuve la plus forte.
+
+**Correction :** non corrigé : information pour l'appariement, pas une erreur à corriger.
+
+## Constats écartés ou différents du relevé à la main
+
+Un premier relevé (avec de petits modèles de langage) avait donné d'autres chiffres. Ceux du script font foi :
+
+| Constat du relevé | Script | Pourquoi |
+| --- | --- | --- |
+| « née » dans environ 120 noms de femmes | 5 | « née » se trouvait dans « Irenée » : seuls 5 noms ont le mot (`DEVEAU née Muise`). Pas gardé. |
+| Prénom répété, 28 | 4 | Les autres sont des répétitions dans des surnoms entre parenthèses (`Joseph Patient (Jean Patient)`). |
+| Nom de famille tronqué, environ 50 | 44 | Les initiales seules (`M.`, `S.`) sont écartées. |
+| Typos à une lettre d'un nom courant, 56 | 38 | Une seule personne par variante, nom courant de 500 personnes ou plus. |
+| « Comté de Digby, Gloucester, Massachusetts, ÉTATS-UNIS » : 7 109 | 1 événement (125 avec « Gloucester ») | Le chiffre venait sans doute d'une autre table (`placelinks`). |
+| Hiérarchie mélangée dans 24 % des lieux | 14,1 % des événements, 5,1 % des lieux différents | Définition plus étroite (liste de grandes divisions). |
+| Notes d'événement seulement dans le GEDCOM, environ 30 000 de plus que `link` | 0 absent | Tous les renvois sont dans `link`. |
+| Même source et page dans deux arbres : 34 952 paires, 287 avec la même date | 228 088 paires, 696 avec la même date | Définition différente (ici : toutes les paires de fiches de deux arbres pour un même `(titre, page, fait)`). |
+| Journaux d'import, environ 63 % des notes | 63,2 % | Confirmé. |
+| Sources jamais citées, 4 388 sur 6 978 | 4 388 sur 6 978 | Confirmé, aussi dans le GEDCOM des familles. |
+| `ADDR` | 12 327, **0 sans `PLAC`** | Un repli sur `ADDR` ne servirait à rien. |
 
 ## Vérifier avec un autre dump
 
