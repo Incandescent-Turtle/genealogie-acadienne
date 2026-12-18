@@ -29,6 +29,7 @@ from __future__ import annotations
 from typing import Any, Literal, TypedDict
 
 from .modele import Mariage, Personne, Proche
+from .variantes import cles_nom, meme_nom_variante
 
 ECART_GENERATION = 28  # âge typique d'un parent à la naissance d'un enfant
 ECART_MARIAGE = 28     # années entre une naissance et le mariage
@@ -180,8 +181,12 @@ def comparer_sepulture(a: Personne, b: Personne, proche: int = 3) -> RapportAnne
 
 
 # TODO / À FAIRE : Pour comparer les conjoints, on devrait utiliser RapidFuzz ou une comparaison phonétique, ou regarder les deuxièmes prénoms.
-def comparer_mariage(a: Personne, b: Personne, proche: int = 2) -> RapportMariage:
+def comparer_mariage(a: Personne, b: Personne, proche: int = 2,
+                     variantes: bool = False) -> RapportMariage:
     """Compare les mariages en regardant le NOM DU CONJOINT et l'ANNÉE.
+
+    Avec `variantes=True`, deux conjoints sont les mêmes s'ils le sont à leurs variantes
+    près (`meme_nom_variante`) et non seulement si leur nom normalisé est identique.
 
     Chacun peut avoir plusieurs mariages. Un mariage peut avoir un conjoint INCONNU (nom absent dans le GEDCOM).
     """
@@ -189,14 +194,24 @@ def comparer_mariage(a: Personne, b: Personne, proche: int = 2) -> RapportMariag
     noms_a = {m["conjoint_norm"] for m in mariages_a if m["conjoint_norm"]}
     noms_b = {m["conjoint_norm"] for m in mariages_b if m["conjoint_norm"]}
     # Conjoints communs entre les deux personnes (sans prendre en compte les conjoints inconnus)
-    conjoints_communs = noms_a & noms_b
+    if variantes:
+        cles_a = {n: _cles_conjoint(m) for m in mariages_a if (n := m["conjoint_norm"])}
+        cles_b = {n: _cles_conjoint(m) for m in mariages_b if (n := m["conjoint_norm"])}
+        conjoints_communs = _communs_variantes(cles_a, cles_b)
+    else:
+        conjoints_communs = noms_a & noms_b
+
+    def meme_conjoint(m_a: Mariage, m_b: Mariage) -> bool:
+        if m_a["conjoint_norm"] == m_b["conjoint_norm"]:
+            return True
+        return variantes and meme_nom_variante(_cles_conjoint(m_a), _cles_conjoint(m_b))
 
     def compatibles(mariage_a: Mariage, mariage_b: Mariage) -> bool:
         """Deux mariages peuvent être la même union. Conjoints connus qui concordent, ou au moins un conjoint inconnu."""
         nom_a, nom_b = mariage_a["conjoint_norm"], mariage_b["conjoint_norm"]
         if nom_a and nom_b:
             # Si les conjoints sont connus et sont les mêmes
-            return nom_a == nom_b
+            return meme_conjoint(mariage_a, mariage_b)
         # Si un des conjoints est inconnu
         return True
 
@@ -212,7 +227,7 @@ def comparer_mariage(a: Personne, b: Personne, proche: int = 2) -> RapportMariag
                 continue
             ecart = abs(annee_a - mariage_b["annee"])
             meilleur_ecart = ecart if meilleur_ecart is None else min(meilleur_ecart, ecart)
-            if ecart == 0 and nom_a and mariage_b["conjoint_norm"] == nom_a:
+            if ecart == 0 and nom_a and mariage_b["conjoint_norm"] and meme_conjoint(mariage_a, mariage_b):
                 exact_nom = True
         if exact_nom:
             n_exacts += 1
@@ -260,11 +275,41 @@ def comparer_periode_estimee(a: Personne, b: Personne, marge: int = MARGE_PERIOD
     return r
 
 
-def _comparer_noms(proches_a: list[Proche], proches_b: list[Proche]) -> RapportNoms:
-    """Noms en commun entre deux listes de proches (parents, enfants...)."""
+def _cles_conjoint(m: Mariage):
+    return cles_nom(m.get("conjoint") or m["conjoint_norm"])
+
+
+def _cles_proche(x: Proche):
+    return cles_nom(x.get("nom") or x["nom_norm"])
+
+
+def _communs_variantes(cles_a: dict, cles_b: dict) -> set[str]:
+    """Noms normalisés partagés, chaque proche partagé compté UNE fois.
+
+    `cles_x` : {nom normalisé: clés du nom}. Deux proches sont partagés si leurs noms normalisés
+    sont égaux OU s'ils sont le même nom à leurs variantes près (`meme_nom_variante`). On
+    renvoie les noms d'un seul côté (le plus petit ensemble, à égalité l'ordre alphabétique),
+    pour que le résultat ne dépende pas de l'ordre de `a` et `b`."""
+    vus_a = {n for n, k in cles_a.items()
+             if n in cles_b or any(meme_nom_variante(k, kb) for kb in cles_b.values())}
+    vus_b = {n for n, k in cles_b.items()
+             if n in cles_a or any(meme_nom_variante(ka, k) for ka in cles_a.values())}
+    return min(vus_a, vus_b, key=lambda s: (len(s), sorted(s)))
+
+
+def _comparer_noms(proches_a: list[Proche], proches_b: list[Proche],
+                   variantes: bool = False) -> RapportNoms:
+    """Noms en commun entre deux listes de proches (parents, enfants...).
+
+    Avec `variantes=True`, deux proches sont « en commun » si leur nom normalisé est égal ou
+    s'ils ont le même nom à leurs variantes près (`meme_nom_variante`), comptés une fois."""
     sa = {x["nom_norm"] for x in proches_a if x["nom_norm"]}
     sb = {x["nom_norm"] for x in proches_b if x["nom_norm"]}
-    communs = sa & sb
+    if variantes:
+        communs = _communs_variantes({x["nom_norm"]: _cles_proche(x) for x in proches_a if x["nom_norm"]},
+                                     {x["nom_norm"]: _cles_proche(x) for x in proches_b if x["nom_norm"]})
+    else:
+        communs = sa & sb
     if not sa or not sb:
         verdict = "inconnu"
     elif communs:
@@ -276,13 +321,13 @@ def _comparer_noms(proches_a: list[Proche], proches_b: list[Proche]) -> RapportN
             "verdict": verdict}
 
 
-def comparer_ascendants(a: Personne, b: Personne) -> RapportNoms:
-    r = _comparer_noms(a.parents, b.parents)
+def comparer_ascendants(a: Personne, b: Personne, variantes: bool = False) -> RapportNoms:
+    r = _comparer_noms(a.parents, b.parents, variantes)
     r["metrique"] = "ascendants"
     return r
 
-def comparer_descendants(a: Personne, b: Personne) -> RapportNoms:
-    r = _comparer_noms(a.enfants, b.enfants)
+def comparer_descendants(a: Personne, b: Personne, variantes: bool = False) -> RapportNoms:
+    r = _comparer_noms(a.enfants, b.enfants, variantes)
     r["metrique"] = "descendants"
     return r
 
@@ -299,11 +344,17 @@ METRIQUES = (
 )
 
 
-def comparer(a: Personne, b: Personne) -> RapportComplet:
-    """Lance toutes les métriques et renvoie {nom_metrique: rapport}."""
+METRIQUES_VARIANTES = (comparer_mariage, comparer_ascendants, comparer_descendants)
+
+
+def comparer(a: Personne, b: Personne, *, variantes: bool = False) -> RapportComplet:
+    """Lance toutes les métriques et renvoie {nom_metrique: rapport}.
+
+    `variantes=True` : les proches (conjoints, parents, enfants) sont comparés à leurs
+    variantes de nom près (`meme_nom_variante`) au lieu du nom normalisé exact."""
     resultats: RapportComplet = {}
     for fn in METRIQUES:
-        r = fn(a, b)
+        r = fn(a, b, variantes=True) if variantes and fn in METRIQUES_VARIANTES else fn(a, b)
         resultats[r["metrique"]] = r
     return resultats
 

@@ -156,3 +156,138 @@ def test_titres_pas_des_cles():
     assert cles_noms_famille("Faux", "Dr Paul Faux dit Docteur") == {cle_nom_famille("Faux")}
     assert cles_noms_famille("Docteur", "Paul Docteur") == frozenset()
     assert cles_prenoms("Père Jean Faux", "Faux") == {"jean"}
+
+
+def test_elise_est_une_variante_d_elisabeth():
+    assert (cles_prenoms("Elise Melanson", "Melanson")
+            == cles_prenoms("Elizabeth Melanson", "Melanson"))
+
+
+def test_meme_nom_variante_regle_du_sous_ensemble():
+    from genealogie_acadienne.commun.variantes import cles_nom, meme_nom_variante
+    ml = cles_nom("Marie Louise Doucet", "Doucet")
+    assert meme_nom_variante(ml, cles_nom("Louise Doucet"))          # sans nom_famille
+    assert meme_nom_variante(ml, cles_nom("Mary Louise Doucette", "Doucette"))
+    assert not meme_nom_variante(ml, cles_nom("Marie Anne Doucet"))
+    assert not meme_nom_variante(ml, cles_nom("Marie Louise Comeau"))
+    assert not meme_nom_variante(cles_nom("Doucet", "Doucet"), ml)   # sans prénom
+
+
+# --- comparaison graduée : comparer_noms, meme_nom ---------------------------------
+
+from genealogie_acadienne.commun.variantes import (  # noqa: E402
+    NiveauNom, cles_nom, comparer_noms, meme_nom, meme_nom_variante,
+)
+
+N = NiveauNom
+
+
+def niveau(a, b, phon=None):
+    return comparer_noms(a, None, b, None, phon).niveau
+
+
+def test_ordre_des_niveaux():
+    assert (N.IDENTIQUE > N.VARIANTE > N.VARIANTE_AMBIGUE > N.SOUS_ENSEMBLE
+            > N.PHONETIQUE > N.PARTIEL > N.AUCUN)
+
+
+@pytest.mark.parametrize("nom", ["Pierre", "? Doucet", "Marie ?", "N.N. Doucet", "@N.N. Doucet",
+                                 "Marie Louise Doucet", "? SANS NOM"])
+def test_noms_identiques_toujours_identiques(nom):
+    assert niveau(nom, nom) == N.IDENTIQUE
+    assert niveau(nom, nom.upper()) == N.IDENTIQUE
+    assert meme_nom_variante(cles_nom(nom), cles_nom(nom))
+    assert meme_nom(cles_nom(nom), cles_nom(nom), N.IDENTIQUE)
+
+
+def test_noms_vides_ne_concordent_pas():
+    assert niveau("", "") == N.AUCUN
+    assert niveau(None, "Marie Doucet") == N.AUCUN
+
+
+def test_pas_de_chaine_fred_alfred_frederic():
+    assert niveau("Fred Doucet", "Alfred Doucet") == N.VARIANTE_AMBIGUE
+    assert niveau("Fred Doucet", "Frédéric Doucet") == N.VARIANTE_AMBIGUE
+    assert niveau("Alfred Doucet", "Frédéric Doucet") < N.SOUS_ENSEMBLE
+    assert not meme_nom_variante(cles_nom("Alfred Doucet"), cles_nom("Frédéric Doucet"))
+
+
+def test_pas_de_chaine_harry():
+    # Harry est listé avec Henri ; s'il l'était aussi avec Harold, Henri !~ Harold quand même
+    assert niveau("Harry Doucet", "Henri Doucet") in (N.VARIANTE, N.VARIANTE_AMBIGUE)
+    assert niveau("Henri Doucet", "Harold Doucet") < N.SOUS_ENSEMBLE
+
+
+def test_variante_directe():
+    assert niveau("Marie Doucet", "Mary Doucet") == N.VARIANTE
+    assert niveau("Elise Melanson", "Élisabeth Melanson") == N.VARIANTE
+    assert niveau("Jean Doucet", "John Doucette") == N.VARIANTE   # nom : Doucet ~ Doucette
+
+
+def test_sous_ensemble_et_partiel():
+    ml = "Marie Louise Doucet"
+    assert niveau(ml, "Louise Doucet") == N.SOUS_ENSEMBLE
+    assert niveau("Louise Doucet", ml) == N.SOUS_ENSEMBLE
+    assert niveau("Marie Doucet", "Marie Anne Doucet") == N.SOUS_ENSEMBLE
+    assert niveau(ml, "Mary Louise Doucet") == N.VARIANTE
+    assert niveau(ml, "Marie Anne Doucet") == N.PARTIEL
+    assert niveau(ml, "Anne Doucet") == N.AUCUN
+    assert niveau(ml, "Marie Louise Comeau") == N.AUCUN
+
+
+def test_niveaux_separes_prenoms_et_noms():
+    r = comparer_noms("Mary Doucet", None, "Marie Doucette", None)
+    assert (r.prenoms, r.noms_famille, r.niveau) == (N.VARIANTE, N.VARIANTE, N.VARIANTE)
+    r = comparer_noms("Marie Doucet", None, "Marie Doucet", "Doucet")
+    assert r.niveau == N.IDENTIQUE
+    r = comparer_noms("Marie Louise Doucet", None, "Louise Doucet", None)
+    assert (r.prenoms, r.noms_famille) == (N.SOUS_ENSEMBLE, N.IDENTIQUE)
+
+
+def test_noms_dit():
+    assert niveau("Jean Doucet dit Laverdure", "Jean Laverdure") >= N.SOUS_ENSEMBLE
+    assert niveau("Marie Bourgeois dite Rose", "Rose Bourgeois") >= N.SOUS_ENSEMBLE
+    assert niveau("Jean Doucet dit Laverdure", "Pierre Laverdure") == N.AUCUN
+
+
+def test_initiales_et_composes():
+    r = comparer_noms("J. Ernest Thimot", None, "Ernest Thimot", None)
+    assert (r.prenoms, r.noms_famille, r.niveau) == (N.SOUS_ENSEMBLE, N.IDENTIQUE, N.SOUS_ENSEMBLE)
+    assert niveau("J. Ernest Thimot", "Jean Ernest Thimot") == N.SOUS_ENSEMBLE   # J. ne vaut pas Jean
+    assert niveau("J. Ernest Thimot", "j ernest thimot") == N.IDENTIQUE
+    r = comparer_noms("Marie Anne Doucet", None, "Anne Marie Doucet", None)
+    assert (r.prenoms, r.niveau) == (N.VARIANTE, N.VARIANTE)
+    assert niveau("Jean-Baptiste Doucet", "Jean Baptiste Doucet") == N.IDENTIQUE
+    assert niveau("Jean-Baptiste Doucet", "Baptiste Doucet") == N.SOUS_ENSEMBLE
+
+
+def fonem_bidon(texte):
+    return texte[0] if texte else ""        # même première lettre = même code
+
+
+def test_phonetique_seulement_si_fournie():
+    assert niveau("Marie Vignault", "Marie Vigneau") == N.VARIANTE      # Vignault ~ Vigneau (règle -ault/-eau)
+    assert niveau("Marie Doucet", "Marie Doussin") == N.AUCUN
+    assert niveau("Marie Doucet", "Marie Doussin", fonem_bidon) == N.PHONETIQUE
+    r = comparer_noms("Marie Doucet", None, "Marie Doussin", None, fonem_bidon)
+    assert (r.prenoms, r.noms_famille) == (N.IDENTIQUE, N.PHONETIQUE)
+    assert niveau("Marie Doucet", "Marie Doussin", lambda t: "") == N.AUCUN
+
+
+def test_meme_nom_niveau_min():
+    a, b = cles_nom("Marie Louise Doucet"), cles_nom("Louise Doucet")
+    assert meme_nom(a, b)
+    assert not meme_nom(a, b, N.VARIANTE_AMBIGUE)
+    assert not meme_nom(cles_nom("Marie Louise Doucet"), cles_nom("Marie Anne Doucet"))
+    assert meme_nom(cles_nom("Marie Louise Doucet"), cles_nom("Marie Anne Doucet"), N.PARTIEL)
+
+
+def test_superset_de_l_ancienne_regle():
+    noms = ["Marie Louise Doucet", "Louise Doucet", "Mary Louise Doucette", "Fred Doucet",
+            "Alfred Pierre Doucet", "Marie Anne Doucet", "Jean Comeau"]
+    for x in noms:
+        for y in noms:
+            a, b = cles_nom(x), cles_nom(y)
+            ancien = bool(a[0] and b[0] and a[1] & b[1] and (a[0] <= b[0] or b[0] <= a[0]))
+            if ancien:
+                assert meme_nom_variante(a, b), (x, y)

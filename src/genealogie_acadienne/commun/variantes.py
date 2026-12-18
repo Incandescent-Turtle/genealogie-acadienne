@@ -18,7 +18,12 @@ Voir aussi `noms.py` (`normaliser`, `alias_dit`,
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 from difflib import SequenceMatcher
+from enum import IntEnum
+from functools import lru_cache
+from typing import NamedTuple
 
 from .noms import (
     _decomposer,
@@ -42,7 +47,8 @@ GROUPES_PRENOMS: list[tuple[str, ...]] = [
     ("francoise", "frances", "fanny", "fannie"),
     ("marguerite", "margaret", "margarita", "marguarite", "margot", "maggie", "peggy", "meg"),
     ("anne", "ann", "anna", "annie", "nancy"),
-    ("elisabeth", "elizabeth", "isabelle", "isabel", "elisa", "betsy", "lizzie", "eliza", "betty",
+    ("elisabeth", "elizabeth", "isabelle", "isabel", "elisa", "elise", "betsy", "lizzie", "eliza",
+     "betty",
      "bessie"),
     ("catherine", "katherine", "catharine", "catarina", "kate", "katie", "kitty", "cathy"),
     ("madeleine", "magdeleine", "madelaine", "magdalena", "madeline"),
@@ -151,6 +157,7 @@ def cle_prenom(prenom: str | None) -> str:
     return CANONIQUE_PRENOM.get(p, p)
 
 
+@lru_cache(maxsize=200_000)
 def cles_prenom(prenom: str | None) -> frozenset[str]:
     """Toutes les formes canoniques d'un prénom (« Fred » -> {« alfred », « frederic »})."""
     p = normaliser(prenom).replace(" ", "")
@@ -188,6 +195,19 @@ def cles_prenoms(nom_complet: str | None, nom_famille: str | None) -> frozenset[
     return frozenset(cles)
 
 
+def _textes_noms_famille(nom_famille: str | None, nom_complet: str | None = None) -> list[str]:
+    """Textes qui peuvent être le nom de famille d'une personne (voir `cles_noms_famille`)."""
+    textes: list[str] = []
+    if nom_famille and not est_inconnu(nom_famille):
+        textes.append(nom_famille)
+    for source in (nom_famille, nom_complet):
+        _, variantes, autres = _decomposer(source)
+        textes += [v for v in variantes if len(v.split()) <= 2]
+        textes += autres
+    textes += alias_dit(nom_complet)
+    return [t for t in textes if not est_inconnu(t)]
+
+
 def cles_noms_famille(nom_famille: str | None, nom_complet: str | None = None) -> frozenset[str]:
     """Clés de nom de famille d'une personne.
 
@@ -201,15 +221,7 @@ def cles_noms_famille(nom_famille: str | None, nom_complet: str | None = None) -
 
     Un nom inconnu (« ? SANS NOM », « @N.N. ») n'est jamais une clé.
     """
-    textes: list[str] = []
-    if nom_famille and not est_inconnu(nom_famille):
-        textes.append(nom_famille)
-    for source in (nom_famille, nom_complet):
-        _, variantes, autres = _decomposer(source)
-        textes += [v for v in variantes if len(v.split()) <= 2]
-        textes += autres
-    textes += alias_dit(nom_complet)
-    cles = (cle_nom_famille(t) for t in textes if not est_inconnu(t))
+    cles = (cle_nom_famille(t) for t in _textes_noms_famille(nom_famille, nom_complet))
     return frozenset(c for c in cles if c)
 
 
@@ -275,3 +287,175 @@ def parentheses_nom_famille(nom_complet: str | None, nom_famille: str | None = "
 def parentheses_prenoms(nom_complet: str | None, nom_famille: str | None = "") -> frozenset[str]:
     """Variantes entre parenthèses qui peuvent être un prénom ("prenom" ou "les_deux")."""
     return frozenset(v for v, c in classer_parentheses(nom_complet, nom_famille).items() if c != "nom")
+
+
+# --- Comparer deux noms à leurs variantes près ---------------------------------
+
+class NiveauNom(IntEnum):
+    """Niveau de ressemblance de deux noms (plus grand = plus sûr). Jamais de fermeture
+    transitive : un nom appartient à un ENSEMBLE de groupes (Fred : Alfred et Frédéric), et
+    deux noms se ressemblent s'ils partagent un groupe, pas par chaîne de groupes.
+
+    - IDENTIQUE        : même graphie normalisée (casse, accents, ponctuation) ;
+    - VARIANTE         : un même groupe de la table / une même clé orthographique (Elise ~ Élisabeth) ;
+    - VARIANTE_AMBIGUE : seulement par un surnom listé dans plusieurs groupes (Fred, Harry, Jack) ;
+    - SOUS_ENSEMBLE    : l'un des deux a omis des prénoms (Marie Louise ~ Louise ;
+                         Marie Doucet ~ Marie Anne Doucet). Niveau à part, sous les variantes
+                         (une omission est moins sûre qu'une variante) et au-dessus du
+                         phonétique (les prénoms gardés sont bien les mêmes) ;
+    - PHONETIQUE       : même code phonétique (fonction fournie par l'appelant) ;
+    - PARTIEL          : des prénoms en commun, mais chaque côté en a un que l'autre n'a pas
+                         (Marie Louise / Marie Anne) ;
+    - AUCUN            : rien de commun, ou prénoms / nom de famille inconnus.
+    """
+    AUCUN = 0
+    PARTIEL = 1
+    PHONETIQUE = 2
+    SOUS_ENSEMBLE = 3
+    VARIANTE_AMBIGUE = 4
+    VARIANTE = 5
+    IDENTIQUE = 6
+
+
+class CleNom(NamedTuple):
+    """Un nom analysé. Les deux premiers champs sont les clés (groupes) ; les suivants
+    gardent la graphie d'origine (normalisée), qui n'est jamais remplacée par un groupe."""
+    cles_prenoms: frozenset[str]
+    cles_noms_famille: frozenset[str]
+    identite: str = ""                    # nom complet normalisé
+    prenoms: frozenset[str] = frozenset()  # prénoms et alias normalisés (graphies d'origine)
+    textes_famille: frozenset[str] = frozenset()  # noms de famille possibles, normalisés et collés
+    ordre: tuple[str, ...] = ()           # mots des prénoms dans l'ordre, initiales comprises
+
+
+@dataclass(frozen=True)
+class RapportNom:
+    """Comparaison de deux noms : niveau des prénoms, du nom de famille, et niveau global
+    (le plus faible des deux, sauf noms identiques : IDENTIQUE partout)."""
+    prenoms: NiveauNom
+    noms_famille: NiveauNom
+    niveau: NiveauNom
+
+
+@lru_cache(maxsize=200_000)
+def cles_nom(nom_complet: str | None, nom_famille: str | None = None) -> CleNom:
+    """Analyse un nom (clés de prénoms, clés de noms de famille, graphies d'origine).
+
+    Sans `nom_famille`, on prend le nom de famille probable (`nom_famille_probable`).
+    """
+    famille = nom_famille_probable(nom_complet, nom_famille)
+    textes = _textes_noms_famille(famille, nom_complet)
+    jetons = tokens_prenoms(nom_complet, famille)
+    mots_famille = set(mots_nom(famille))
+    ordre = tuple(m for m in mots_nom(nom_complet)
+                  if m in jetons or (len(m) == 1 and m.isalpha() and m not in mots_famille))
+    return CleNom(
+        cles_prenoms(nom_complet, famille),
+        cles_noms_famille(famille, nom_complet),
+        normaliser(nom_complet),
+        tokens_prenoms(nom_complet, famille),
+        frozenset(t for t in (normaliser(x).replace(" ", "") for x in textes) if t),
+        ordre,
+    )
+
+
+Phonetique = Callable[[str], str]
+
+
+def _code(phonetique: Phonetique | None, texte: str) -> str:
+    return phonetique(texte) or "" if phonetique else ""
+
+
+def _niveau_jeton(x: str, y: str, phonetique: Phonetique | None) -> NiveauNom:
+    """Niveau entre deux prénoms normalisés, sans chaîne : seulement par un groupe commun."""
+    if x == y:
+        return NiveauNom.IDENTIQUE
+    gx, gy = cles_prenom(x), cles_prenom(y)
+    if gx & gy:
+        return NiveauNom.VARIANTE_AMBIGUE if len(gx) > 1 or len(gy) > 1 else NiveauNom.VARIANTE
+    code = _code(phonetique, x)
+    if code and code == _code(phonetique, y):
+        return NiveauNom.PHONETIQUE
+    return NiveauNom.AUCUN
+
+
+def _niveau_prenoms(ka: CleNom, kb: CleNom, phonetique: Phonetique | None) -> NiveauNom:
+    a, b = ka.prenoms, kb.prenoms
+    if not a or not b:
+        return NiveauNom.AUCUN
+    if a == b:
+        # mêmes prénoms : IDENTIQUE seulement s'ils sont écrits pareil, dans le même ordre
+        if ka.ordre == kb.ordre:
+            return NiveauNom.IDENTIQUE
+        # autre ordre (Marie Anne / Anne Marie) : VARIANTE ; une initiale en plus d'un côté
+        # (J. Ernest / Ernest) : un prénom que l'autre n'a pas, donc SOUS_ENSEMBLE
+        return NiveauNom.VARIANTE if sorted(ka.ordre) == sorted(kb.ordre) else NiveauNom.SOUS_ENSEMBLE
+
+    def couverture(x: frozenset[str], y: frozenset[str]) -> NiveauNom:
+        # chaque prénom de x doit avoir un correspondant dans y ; on garde le plus faible
+        return min(max(_niveau_jeton(i, j, phonetique) for j in y) for i in x)
+
+    ab, ba = couverture(a, b), couverture(b, a)
+    if ab and ba:                       # chacun retrouve tous ses prénoms chez l'autre
+        return min(ab, ba)
+    if ab or ba:                        # l'un a omis des prénoms
+        return min(NiveauNom.SOUS_ENSEMBLE, max(ab, ba))
+    if any(_niveau_jeton(i, j, phonetique) for i in a for j in b):
+        return NiveauNom.PARTIEL
+    return NiveauNom.AUCUN
+
+
+def _niveau_noms_famille(a: CleNom, b: CleNom, phonetique: Phonetique | None) -> NiveauNom:
+    if not a.textes_famille or not b.textes_famille:
+        return NiveauNom.AUCUN
+    if a.textes_famille & b.textes_famille:
+        return NiveauNom.IDENTIQUE
+    if a.cles_noms_famille & b.cles_noms_famille:
+        return NiveauNom.VARIANTE
+    codes_a = {_code(phonetique, t) for t in a.textes_famille} - {""}
+    if codes_a & {_code(phonetique, t) for t in b.textes_famille}:
+        return NiveauNom.PHONETIQUE
+    return NiveauNom.AUCUN
+
+
+def comparer_cles(a: CleNom, b: CleNom, phonetique: Phonetique | None = None) -> RapportNom:
+    """Compare deux noms déjà analysés (`cles_nom`). Voir `comparer_noms`."""
+    if a.identite and a.identite == b.identite:
+        return RapportNom(NiveauNom.IDENTIQUE, NiveauNom.IDENTIQUE, NiveauNom.IDENTIQUE)
+    prenoms = _niveau_prenoms(a, b, phonetique)
+    famille = _niveau_noms_famille(a, b, phonetique)
+    return RapportNom(prenoms, famille, min(prenoms, famille))
+
+
+def comparer_noms(nom_a: str | None, nom_famille_a: str | None,
+                  nom_b: str | None, nom_famille_b: str | None,
+                  phonetique: Phonetique | None = None) -> RapportNom:
+    """Compare deux noms complets, prénoms et noms de famille séparément (`NiveauNom`).
+
+    IDENTIQUE veut dire écrit pareil après normalisation (casse, accents, ponctuation, espaces),
+    quelle que soit la forme (« Pierre », « ? Doucet », « N.N. Doucet »), et rien de plus large :
+    « Marie Anne » / « Anne Marie » (autre ordre) est VARIANTE. Sinon, les prénoms (alias « dit » compris) et les noms
+    de famille (variantes de graphie, parenthèses, « dit » compris) sont comparés à part et le
+    niveau global est le plus faible des deux. Une initiale est un prénom que l'autre
+    côté n'a pas (« J. Ernest Thimot » ~ « Ernest Thimot » : SOUS_ENSEMBLE) ; elle ne sert jamais à
+    rapprocher un prénom qui commence par cette lettre. Sans prénoms ou sans nom de famille connus de part et
+    d'autre : AUCUN.
+
+    `phonetique` : fonction facultative texte -> code (ex. FONEM, fournie par le projet) ;
+    sans elle, PHONETIQUE n'est jamais produit.
+    """
+    return comparer_cles(cles_nom(nom_a, nom_famille_a), cles_nom(nom_b, nom_famille_b), phonetique)
+
+
+def meme_nom(a: CleNom, b: CleNom, niveau_min: NiveauNom = NiveauNom.SOUS_ENSEMBLE,
+             phonetique: Phonetique | None = None) -> bool:
+    """Deux noms analysés (`cles_nom`) ont un niveau global d'au moins `niveau_min`."""
+    return comparer_cles(a, b, phonetique).niveau >= niveau_min
+
+
+def meme_nom_variante(a: CleNom, b: CleNom) -> bool:
+    """Deux noms sont le même nom à leurs variantes près : identiques, OU un nom de famille en
+    commun et des prénoms égaux à leurs variantes près, l'un pouvant en avoir omis
+    (« Marie Louise » ~ « Louise » ~ « Mary Louise », mais PAS « Marie Louise » ~ « Marie Anne »).
+    Toujours vrai pour des noms identiques : plus large que le nom exact."""
+    return meme_nom(a, b, NiveauNom.SOUS_ENSEMBLE)

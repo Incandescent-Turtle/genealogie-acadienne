@@ -114,3 +114,99 @@ def test_comparer_groupe_ligne_de_base():
     assert len(lignes) == 1
     assert lignes[0][:6] == (1, "I1", 2, "X7", 5,
                              "naissance, deces, mariage, ascendants, descendants")
+
+
+# --- variantes=True : proches comparés à leurs variantes de nom près --------------
+
+@pytest.mark.parametrize("nom_a, nom_b, verdict", [
+    ("J. Ernest Thimot", "Ernest Thimot", "communs"),
+    ("Elizabeth Melanson", "Elise Melanson", "communs"),
+    ("Marie Anne Doucet", "Marie Louise Doucet", "aucun_commun"),
+])
+def test_ascendants_variantes(nom_a, nom_b, verdict):
+    a = personne(parents=[proche(nom_a)])
+    b = personne(tree_id=2, parents=[proche(nom_b)])
+    assert cp.comparer_ascendants(a, b, variantes=True)["verdict"] == verdict
+
+
+def test_ascendants_defaut_inchange():
+    a = personne(parents=[proche("Ernest Thimot")])
+    b = personne(tree_id=2, parents=[proche("J. Ernest Thimot")])
+    assert cp.comparer_ascendants(a, b)["verdict"] == "aucun_commun"
+    assert cp.comparer_ascendants(a, b, variantes=False) == cp.comparer_ascendants(a, b)
+
+
+def test_descendants_et_mariage_variantes():
+    a = personne(enfants=[proche("Elizabeth Melanson")], mariages=[mariage("Ernest Thimot", 1725)])
+    b = personne(tree_id=2, enfants=[proche("Elise Melanson")],
+                 mariages=[mariage("J. Ernest Thimot", 1725)])
+    assert cp.comparer_descendants(a, b)["verdict"] == "aucun_commun"
+    assert cp.comparer_descendants(a, b, variantes=True)["verdict"] == "communs"
+    assert cp.comparer_mariage(a, b)["verdict"] == "autre_conjoint"
+    assert cp.comparer_mariage(a, b, variantes=True)["verdict"] == "identique"
+
+
+def test_comparer_variantes_compte_les_proches():
+    a = personne(parents=[proche("Ernest Thimot")])
+    b = personne(tree_id=2, parents=[proche("J. Ernest Thimot")])
+    assert "ascendants" not in criteres_concordants(comparer(a, b))
+    assert "ascendants" in criteres_concordants(comparer(a, b, variantes=True))
+
+
+# --- variantes : sur-ensemble du mode exact, un proche partagé compté une fois -------
+
+PAIRES = [
+    (dict(parents=[proche("Pierre")], enfants=[proche("? Doucet")],
+          mariages=[mariage("Marie ?", 1725)]),
+     dict(parents=[proche("Pierre")], enfants=[proche("? Doucet")],
+          mariages=[mariage("Marie ?", 1725)])),
+    (dict(parents=[proche("Ernest Thimot"), proche("Anne Leger")],
+          enfants=[proche("Elizabeth Melanson")], mariages=[mariage("Marie Leger", 1700)]),
+     dict(parents=[proche("Ernest Thimot")], enfants=[proche("Elise Melanson")],
+          mariages=[mariage("Marie Leger", 1702), mariage(None, 1710)])),
+    (dict(parents=[], enfants=[], mariages=[]), dict(parents=[proche("N.N. Doucet")])),
+]
+
+
+@pytest.mark.parametrize("kw_a, kw_b", PAIRES)
+def test_variantes_sur_ensemble_du_mode_exact(kw_a, kw_b):
+    a = personne(**kw_a)
+    b = personne(tree_id=2, **kw_b)
+    exact, large = comparer(a, b), comparer(a, b, variantes=True)
+    assert exact == comparer(a, b, variantes=False)
+    for metrique in ("ascendants", "descendants"):
+        assert set(exact[metrique]["communs"]) <= set(large[metrique]["communs"])
+        assert large[metrique]["n_communs"] >= exact[metrique]["n_communs"]
+    assert set(exact["mariage"]["noms_communs"]) <= set(large["mariage"]["noms_communs"])
+    for metrique in ("naissance", "bapteme", "deces", "sepulture", "periode_estimee"):
+        assert exact[metrique] == large[metrique]
+
+
+def test_proches_identiques_d_une_seule_forme_concordent_en_mode_variantes():
+    a = personne(parents=[proche("Pierre")], enfants=[proche("? Doucet")],
+                 mariages=[mariage("Marie ?", 1725)])
+    b = personne(tree_id=2, parents=[proche("pierre")], enfants=[proche("? DOUCET")],
+                 mariages=[mariage("MARIE ?", 1725)])
+    r = comparer(a, b, variantes=True)
+    assert r == comparer(a, b)
+    assert r["ascendants"]["verdict"] == r["descendants"]["verdict"] == "communs"
+    assert r["mariage"]["verdict"] == "identique"
+
+
+def test_proche_partage_compte_une_fois():
+    a = personne(parents=[proche("Ernest Thimot"), proche("Marie Leger")])
+    b = personne(tree_id=2, parents=[proche("Ernest Thimot"), proche("Mary Leger")])
+    r = cp.comparer_ascendants(a, b, variantes=True)
+    assert r["n_communs"] == 2 and len(r["communs"]) == 2
+    # un seul proche des deux côtés, avec deux graphies
+    a = personne(parents=[proche("Ernest Thimot")])
+    b = personne(tree_id=2, parents=[proche("J. Ernest Thimot")])
+    assert cp.comparer_ascendants(a, b, variantes=True)["n_communs"] == 1
+    assert cp.comparer_ascendants(b, a, variantes=True)["n_communs"] == 1
+
+
+def test_proche_partage_compte_une_fois_mariage():
+    a = personne(mariages=[mariage("Marie Leger", 1700), mariage("Anne Comeau", 1710)])
+    b = personne(tree_id=2, mariages=[mariage("Marie Leger", 1700), mariage("Anne Comeau", 1711)])
+    r = cp.comparer_mariage(a, b, variantes=True)
+    assert r["n_noms_communs"] == 2 and r == cp.comparer_mariage(a, b)
