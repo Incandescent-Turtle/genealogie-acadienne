@@ -33,6 +33,7 @@ Ce script NE MODIFIE PAS la base de données. Il ne fait que lire.
 import argparse
 import datetime
 import re
+import sys
 import unicodedata
 from collections import Counter
 from pathlib import Path
@@ -41,7 +42,7 @@ import pandas as pd
 
 from ..commun.dates import analyser_date
 from ..commun.lieux import date_bapteme, nettoyer_lieu
-from ..commun.noms import PRENOMS_INCONNUS, normaliser
+from ..commun.noms import NOMS_INCONNUS, PRENOMS_INCONNUS, normaliser, normaliser_nom
 from ..donnees.db import run_query, t
 from ..donnees.noms import ARBRES_IGNORES, ids_arbres_ignores
 from ..donnees.source_parquet import (
@@ -77,8 +78,6 @@ def _rapport(df, verification, champ, type_record):
     df["type_record"] = type_record
     return df[COLONNES].reset_index(drop=True)
 
-def _vide():
-    return pd.DataFrame(columns=COLONNES)
 
 def lieux_ressemblant_a_des_dates(conn):
     """Lieux qui contiennent une année (4 chiffres)"""
@@ -136,19 +135,21 @@ def annees_impossibles(conn):
 
 
 def naissance_apres_deces(conn):
-    """Personnes dont la date de naissance est postérieure à la date de décès."""
-    # jb c'est la date de naissance et jd c'est la date de décès
+    """Personnes dont la naissance est certainement postérieure au décès.
+
+    Une date partielle (« 1933 », « MAR 1933 ») couvre un intervalle [jour1, jour2] : on compare
+    donc le PREMIER jour possible de la naissance (jour1) au DERNIER jour possible du décès (jour2).
+    « 5 MAR 1933 » contre un décès en « 1933 » n'est pas une erreur."""
     # on regarde les dates dans le même arbre qui ont le même record_id pour trouver les dates de naissance et de décès correspondantes.
     sql = f"""
         SELECT b.d_file AS tree_id, b.d_gid AS record_id,
-               b.d_year AS annee_naissance, d.d_year AS annee_deces,
-               b.d_julianday1 AS jb, d.d_julianday1 AS jd
+               b.d_year AS annee_naissance, d.d_year AS annee_deces
         FROM `{t('dates')}` b
         JOIN `{t('dates')}` d
           ON b.d_file = d.d_file AND b.d_gid = d.d_gid
         WHERE b.d_fact = 'BIRT' AND d.d_fact = 'DEAT'
-          AND b.d_julianday1 > 0 AND d.d_julianday1 > 0
-          AND b.d_julianday1 > d.d_julianday1
+          AND b.d_julianday1 > 0 AND d.d_julianday2 > 0
+          AND b.d_julianday1 > d.d_julianday2
     """
     df = run_query(sql, conn=conn)
     if df.empty:
@@ -160,18 +161,19 @@ def naissance_apres_deces(conn):
     return df[COLONNES]
 
 def age_au_deces_improbable(conn, limite=120):
-    """Personnes mortes à plus de `limite` ans (plus de 120 ans, par exemple)"""
-    # jb c'est la date de naissance et jd c'est la date de décès
+    """Personnes mortes à plus de `limite` ans (plus de 120 ans, par exemple), même en prenant
+    l'écart le plus court possible : dernier jour possible de la naissance (jour2) jusqu'au
+    premier jour possible du décès (jour1)."""
     sql = f"""
         SELECT b.d_file AS tree_id, b.d_gid AS record_id,
                b.d_year AS annee_naissance, d.d_year AS annee_deces,
-               (d.d_julianday1 - b.d_julianday1) / 365.25 AS age
+               (d.d_julianday1 - b.d_julianday2) / 365.25 AS age
         FROM `{t('dates')}` b
         JOIN `{t('dates')}` d
           ON b.d_file = d.d_file AND b.d_gid = d.d_gid
         WHERE b.d_fact = 'BIRT' AND d.d_fact = 'DEAT'
-          AND b.d_julianday1 > 0 AND d.d_julianday1 > 0
-          AND (d.d_julianday1 - b.d_julianday1) / 365.25 > {limite}
+          AND b.d_julianday2 > 0 AND d.d_julianday1 > 0
+          AND (d.d_julianday1 - b.d_julianday2) / 365.25 > {limite}
     """
     df = run_query(sql, conn=conn)
     if df.empty:
@@ -187,20 +189,30 @@ def age_au_deces_improbable(conn, limite=120):
     return df[COLONNES]
 
 
+# Numéro de génération collé au nom : « 1er », « 2e », « 2ième », « 3ème », « 1st », « 2nd », « 3rd », « 4th ».
+_ORDINAL = re.compile(r"(?<![\w])\d+\s?(?:er|[èe]re|e|[èeé]me|i[èe]me|st|nd|rd|th)(?![\w])", re.IGNORECASE)
+
+
+def _noms_a_chiffres(conn):
+    df = run_query(
+        f"SELECT n_file AS tree_id, n_id AS record_id, n_full AS valeur FROM `{t('name')}` "
+        f"WHERE n_type = 'NAME'", conn=conn)
+    df = df[df["valeur"].fillna("").str.contains(r"[0-9]", regex=True)].reset_index(drop=True)
+    reste = df["valeur"].map(lambda v: _ORDINAL.sub(" ", str(v)))
+    return df, reste.str.contains(r"[0-9]", regex=True)
+
+
 def noms_avec_chiffres(conn):
-    """Noms de personnes contenant des chiffres (date collée dans le nom ?)."""
-    sql = f"""
-        SELECT n_file AS tree_id, n_id AS record_id, n_full AS valeur
-        FROM `{t('name')}`
-        WHERE n_type = 'NAME' AND n_full REGEXP '[0-9]'
-    """
-    df = run_query(sql, conn=conn)
-    if df.empty:
-        return _vide()
-    df["verification"] = "Nom contenant des chiffres"
-    df["champ"] = "name.n_full"
-    df["type_record"] = "name"
-    return df[COLONNES]
+    """Noms de personnes contenant des chiffres (date collée dans le nom ?), sans les numéros
+    de génération (« 2e », « 3ième », « 1st »), qui sont comptés à part."""
+    df, autres = _noms_a_chiffres(conn)
+    return _rapport(df[autres.values], "Nom contenant des chiffres", "name.n_full", "name")
+
+
+def noms_avec_ordinal(conn):
+    """Noms avec seulement un numéro de génération (« Pierre 2e », « Jean 3ième ») : normal, information."""
+    df, autres = _noms_a_chiffres(conn)
+    return _rapport(df[~autres.values], "Nom avec numéro de génération (information)", "name.n_full", "name")
 
 
 
@@ -394,17 +406,27 @@ def prenoms_vides(conn):
     return _rapport(df, "Prénom vide", "name.n_givn", "name")
 
 
-def memes_noms_et_naissance_dans_un_arbre(conn):
-    """Même nom normalisé et même année de naissance deux fois dans le même arbre
-    (doublon dans l'arbre ?). Indique si les fiches ont les mêmes parents."""
+def _est_bouche_trou(texte):
+    """Valeur qui n'est qu'un marqueur d'inconnu (« anonyme », « @N.N. », « ? », « non identifiée »)."""
+    brut = str(texte or "").strip()
+    return bool(brut) and (brut.upper() in NOMS_INCONNUS or brut.casefold() in PRENOMS_INCONNUS
+                           or normaliser_nom(brut) == "")
+
+
+def _groupes_homonymes(conn):
+    """Tous les groupes de fiches de même nom normalisé et même année de naissance dans un arbre
+    (noms bouche-trou écartés). Une ligne par groupe : tree_id, nom, annee, ids, famc (liste),
+    `memes_parents` (deux fiches au moins ont le même FAMC), `sans_parents` (une fiche au moins n'en a pas)."""
     noms = run_query(
         f"SELECT n_file AS tree_id, n_id AS record_id, n_num, "
         f"TRIM(REPLACE(n_full, '/', '')) AS nom, n_givn, n_surn FROM `{t('name')}` "
         f"WHERE n_type = 'NAME' ORDER BY n_file, n_id, n_num", conn=conn)
     noms = noms.drop_duplicates(["tree_id", "record_id"])
-    noms = noms[~noms["n_givn"].fillna("").str.startswith("@")
-                & ~noms["n_surn"].fillna("").str.startswith("@")]
-    noms["nom_norm"] = noms["nom"].map(normaliser)
+    bouche_trou = (noms["n_givn"].map(_est_bouche_trou) | noms["n_surn"].map(_est_bouche_trou)
+                   | noms["n_givn"].fillna("").str.startswith("@")
+                   | noms["n_surn"].fillna("").str.startswith("@"))
+    noms = noms[~bouche_trou.values].copy()
+    noms["nom_norm"] = noms["nom"].map(normaliser_nom)
     noms = noms[noms["nom_norm"] != ""]
     naiss = _annee_par_personne(conn, "BIRT")[["tree_id", "record_id", "annee"]]
     df = noms.merge(naiss, on=["tree_id", "record_id"])
@@ -415,13 +437,42 @@ def memes_noms_et_naissance_dans_un_arbre(conn):
     for (arbre, nom, annee), g in df.groupby(["tree_id", "nom_norm", "annee"]):
         if len(g) < 2:
             continue
-        memes = g["famc"].notna().all() and g["famc"].nunique() == 1
-        lignes.append({
-            "tree_id": arbre, "record_id": g["record_id"].iloc[0],
-            "valeur": f"{nom} (n. {annee}) : " + ", ".join(g["record_id"])
-                      + (" [mêmes parents]" if memes else "")})
-    return _rapport(pd.DataFrame(lignes), "Même nom et même naissance dans un arbre",
-                    "name / dates BIRT", "name")
+        connus = g["famc"].dropna()
+        lignes.append({"tree_id": arbre, "record_id": g["record_id"].iloc[0], "nom": nom,
+                       "annee": annee, "ids": list(g["record_id"]),
+                       "memes_parents": bool(connus.duplicated().any()),
+                       "sans_parents": bool(g["famc"].isna().any())})
+    return pd.DataFrame(lignes, columns=["tree_id", "record_id", "nom", "annee", "ids",
+                                         "memes_parents", "sans_parents"])
+
+
+def _rapport_homonymes(g, verification):
+    if g.empty:
+        return _vide()
+    g = g.copy()
+    g["valeur"] = [f"{r.nom} (n. {int(r.annee)}) : " + ", ".join(r.ids)
+                   + (" [mêmes parents]" if r.memes_parents else "")
+                   + (" [parents inconnus]" if r.sans_parents else "")
+                   for r in g.itertuples()]
+    return _rapport(g, verification, "name / dates BIRT", "name")
+
+
+def memes_noms_et_naissance_dans_un_arbre(conn):
+    """Doublons possibles dans un arbre : même nom normalisé et même année de naissance, et les
+    fiches ont le même parent (FAMC) ou l'une d'elles n'a pas de parent connu. Les groupes dont
+    tous les parents connus diffèrent sont des homonymes (cousins du même nom) : voir
+    `homonymes_de_parents_differents`."""
+    g = _groupes_homonymes(conn)
+    return _rapport_homonymes(g[g["memes_parents"] | g["sans_parents"]],
+                              "Même nom et même naissance dans un arbre")
+
+
+def homonymes_de_parents_differents(conn):
+    """Même nom normalisé et même année de naissance dans un arbre, avec des parents connus tous
+    différents : presque toujours des homonymes (cousins), pas des doublons. Information."""
+    g = _groupes_homonymes(conn)
+    return _rapport_homonymes(g[~g["memes_parents"] & ~g["sans_parents"]],
+                              "Homonymes de même naissance, parents différents (information)")
 
 
 def _noms(conn):
@@ -473,11 +524,12 @@ def nom_de_famille_repete_dans_les_prenoms(conn):
 
 
 def prenoms_repetes(conn):
-    """Deux fois le même prénom de suite (« Marie Marie »)."""
+    """Deux fois le même prénom de suite (« Marie Marie »). Les initiales (« J. J. », « A A »)
+    ne comptent pas."""
     df = _noms(conn)
     def repete(givn):
         mots = str(givn or "").casefold().split()
-        return any(a == b and len(a) > 1 for a, b in zip(mots, mots[1:]))
+        return any(a == b and len(a.rstrip(".")) > 1 for a, b in zip(mots, mots[1:]))
     sel = df[df["n_givn"].map(repete)].copy()
     sel["valeur"] = sel["n_full"]
     return _rapport(sel, "Prénom répété", "name.n_givn", "name")
@@ -529,7 +581,9 @@ def _voisins_a_une_lettre(mots):
 
 def sexe_contraire_au_prenom(conn, minimum=200, part=0.99):
     """Premier prénom donné presque toujours au même sexe (>= `part` sur au moins `minimum`
-    personnes), mais personne de l'autre sexe connu (« Joseph » inscrit F). Information."""
+    personnes), mais personne de l'autre sexe connu (« Joseph » inscrit F). Information : on ne
+    compte pas « Jean » pour une femme (« Jean » est un prénom de femme en anglais) ni « Marie »
+    comme premier élément du nom composé d'un homme (« Marie Joseph »)."""
     df = _noms(conn)
     sexe = run_query(f"SELECT i_file AS tree_id, i_id AS record_id, i_sex AS sexe "
                      f"FROM `{t('individuals')}`", conn=conn)
@@ -542,6 +596,10 @@ def sexe_contraire_au_prenom(conn, minimum=200, part=0.99):
     sel = df[df["p"].isin(majoritaire.index)].copy()
     attendu = sel["p"].map(lambda p: "M" if majoritaire.loc[p, "m"] >= part else "F")
     sel = sel[sel["sexe"] != attendu].copy()
+    nb_prenoms = sel["n_givn"].fillna("").str.split().str.len()
+    usage_normal = ((sel["p"] == "jean") & (sel["sexe"] == "F")) | \
+                   ((sel["p"] == "marie") & (sel["sexe"] == "M") & (nb_prenoms >= 2))
+    sel = sel[~usage_normal].copy()
     sel["valeur"] = sel["n_full"] + " : sexe " + sel["sexe"]
     return _rapport(sel, "Sexe contraire au prénom (information)", "individuals.i_sex", "name")
 
@@ -584,17 +642,30 @@ def dates_julien(conn):
                          "Date julienne")
 
 
+_MOIS_GEDCOM = r"(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
+_APRES_LE_MOIS = re.compile(rf"\b{_MOIS_GEDCOM}\b\.?\s*\S", re.IGNORECASE)
+
+
+def _annee_tronquee(date):
+    """Du texte après le mois mais pas d'année de 3 ou 4 chiffres : année à 2 chiffres (« 5 JAN 19 »),
+    année avec « ?? » (« 16 MAY 19?? »), année coupée (« 2 MAY 18 37 »). Pas une date sans année."""
+    return bool(_APRES_LE_MOIS.search(date)) and not re.search(r"\d{3,4}", date)
+
+
 def dates_sans_annee(conn):
-    """Jour et mois sans année (« 12 MAR »)."""
+    """Jour et mois sans année (« 12 MAR »). Une année à 2 chiffres ou avec « ?? » est une date
+    illisible, comptée dans `dates_illisibles_autres`."""
     def sans_annee(s):
         return (~s.str.contains(r"\bOR\b", case=False, regex=True)
                 & ~s.str.contains("@#D", regex=False)
-                & ~s.str.contains(r"\d{3,4}", regex=True))
+                & ~s.str.contains(r"\d{3,4}", regex=True)
+                & ~s.map(_annee_tronquee).astype(bool))
     return _rapport_date(conn, sans_annee, "Date sans année")
 
 
 def dates_illisibles_autres(conn):
-    """Autres dates illisibles : fautes de frappe (« 12 OCR 1888 », « APRÈS 1950 », « 19?? »)."""
+    """Autres dates illisibles : fautes de frappe (« 12 OCR 1888 », « APRÈS 1950 »), années à
+    2 chiffres ou avec « ?? » (« 5 JAN 19 », « 16 MAY 19?? »)."""
     def annee_impossible(d):
         """Date bien écrite dont seule l'année est hors limites (« 3 FEB 2935 ») : pas une faute de frappe."""
         return analyser_date(re.sub(r"\b\d{3,4}\b", "1800", d)) is not None
@@ -602,7 +673,7 @@ def dates_illisibles_autres(conn):
     def autres(s):
         return (~s.str.contains(r"\bOR\b", case=False, regex=True)
                 & ~s.str.contains("@#D", regex=False)
-                & s.str.contains(r"\d{3,4}", regex=True)
+                & (s.str.contains(r"\d{3,4}", regex=True) | s.map(_annee_tronquee).astype(bool))
                 & ~s.map(annee_impossible).astype(bool))
     return _rapport_date(conn, autres, "Date illisible (faute de frappe)")
 
@@ -648,15 +719,15 @@ def lieux_composantes_vides_au_milieu(conn):
 
 
 def lieux_avec_annotation(conn):
-    """Lieux qui contiennent du texte qui n'est pas un lieu (« baptisé le ... », « âgé de ... »),
-    d'après `nettoyer_lieu`. Les « ?, , , » du début ne comptent pas ici."""
+    """Lieux que `nettoyer_lieu` change autrement qu'en retirant des composantes vides ou « ? »
+    (« baptisé le ... », « âgé de ... », « Il était charpentier »). Même règle que le chargeur,
+    sans filtre à part. Les composantes vides ont leurs propres vérifications."""
     ev = _lieux(conn)
-    ev = ev[ev["lieu"].str.contains(r"[0-9]|bap|bsp|n[ée]e?\b|[aâà]g[ée]|c[ée]r[ée]monie|inhum|"
-                                    r"fun[ée]rail|natum|natus|elle|fut|lors de|when|¸|tu[ée]", case=False, regex=True)]
-    base = ev["lieu"].map(_sans_composantes_vides)
-    nettoye = base.map(nettoyer_lieu)
-    sans_vides = base.map(_sans_composantes_vides_partout)       # ce que ferait le retrait des « , , » seul
-    sel = ev[(nettoye.fillna("") != sans_vides).values].copy()
+    def annote(lieu):
+        base = _sans_composantes_vides(lieu)
+        return (nettoyer_lieu(base) or "") != _sans_composantes_vides_partout(base)
+    a_garder = {lieu: annote(lieu) for lieu in ev["lieu"].unique()}
+    sel = ev[ev["lieu"].map(a_garder).values].copy()
     sel["valeur"] = sel["lieu"] + "  [" + sel["fait"] + "]"
     return _rapport(sel, "Lieu avec annotation", "gedcom PLAC", "lieu")
 
@@ -696,7 +767,7 @@ _GRANDS_LIEUX = {_s for _s in (
     "québec", "quebec", "ontario", "états-unis", "état-unis", "united states", "usa", "é.u.",
     "france", "angleterre", "england", "acadie", "louisiane", "louisiana", "massachusetts",
     "île-du-prince-édouard", "île saint-jean", "maine", "ohio", "connecticut")}
-_COMTE = re.compile(r"^(?:comté\s+d[eu']|county\s+of)|\bcounty$|^comté", re.IGNORECASE)
+_COMTE = re.compile(r"^(?:comte\s+d[eu']|county\s+of)|\bcounty$|^comte", re.IGNORECASE)
 
 # Paires anglais / français d'un même lieu (liste d'exemples, pas une table d'alias).
 PAIRES_ANGLAIS_FRANCAIS = [
@@ -707,9 +778,13 @@ PAIRES_ANGLAIS_FRANCAIS = [
 ]
 
 
+_GRANDS_LIEUX_SANS_ACCENTS = {_sans_accents(x) for x in _GRANDS_LIEUX}
+
+
 def _est_grand_lieu(composante):
-    c = composante.strip().casefold()
-    return c in _GRANDS_LIEUX or bool(_COMTE.search(c))
+    """Comparé sans accents ni casse : « Etats-Unis » et « États-Unis » sont le même pays."""
+    c = _sans_accents(composante.strip())
+    return c in _GRANDS_LIEUX_SANS_ACCENTS or bool(_COMTE.search(c))
 
 
 def _lieux_nettoyes(conn):
@@ -812,7 +887,8 @@ def lieux_institutions(conn):
     ce sont des lieux précis, pas des villes ; ils changent la hiérarchie)."""
     df = run_query(f"SELECT p_file AS tree_id, p_id AS record_id, p_place AS valeur FROM `{t('places')}`",
                    conn=conn)
-    sel = df[df["valeur"].fillna("").str.contains(_INSTITUTION)]
+    valeur = df["valeur"].fillna("")
+    sel = df[valeur.str.contains(_INSTITUTION) & (valeur.str.strip().str.casefold() != "convent")]   # Convent : ville de Louisiane
     return _rapport(sel, "Lieu qui est une institution (information)", "places.p_place", "lieu")
 
 
@@ -913,14 +989,23 @@ def adresse_sans_lieu(conn):
     return _rapport(sel, "ADDR sans PLAC", "gedcom ADDR", "evenement")
 
 
+_QUALIFICATIF = re.compile(r"^\s*(?:ABT|BEF|AFT|EST|CAL|INT|ABOUT|CIRCA)\b\.?\s*", re.IGNORECASE)
+
+
+def _sans_qualificatif(date):
+    """« ABT 1850 » et « 1850 » sont la même date : on retire ABT/BEF/AFT/EST/CAL avant de comparer."""
+    return " ".join(_QUALIFICATIF.sub("", str(date)).upper().split())
+
+
 def meme_evenement_deux_fois(conn):
-    """Même fait (BAPM, BURI, BIRT, DEAT) écrit deux fois sur la fiche, avec deux dates différentes :
-    le chargeur garde la première."""
+    """Même fait (BAPM, BURI, BIRT, DEAT) écrit deux fois sur la fiche, avec deux dates différentes
+    (sans tenir compte de ABT/BEF/AFT/EST/CAL) : le chargeur garde la première."""
     ev = _evenements(conn)
     ev = ev[(ev["genre"] == "indi") & ev["fait"].isin(["BAPM", "BURI", "BIRT", "DEAT"]) & ev["date"].notna()]
+    ev = ev.assign(date_sans_mot=ev["date"].map(_sans_qualificatif))
     lignes = []
     for (arbre, xref, fait), g in ev.groupby(["tree_id", "record_id", "fait"]):
-        if g["date"].nunique() > 1:
+        if g["date_sans_mot"].nunique() > 1:
             lignes.append({"tree_id": arbre, "record_id": xref,
                            "valeur": fait + " : " + " / ".join(g["date"])})
     return _rapport(pd.DataFrame(lignes), "Même événement deux fois, dates différentes",
@@ -1054,13 +1139,22 @@ def _parents_valeur(df, texte):
     return df
 
 
+def _rapport_parents(sel, verification, champ="dates BIRT / link CHIL"):
+    """Rapport d'une paire (parent, enfant) par ligne ; garde la colonne `parent_id` pour que
+    `executer` compte les parents et les enfants distincts (puis la retire)."""
+    rapport = _rapport(sel, verification, champ, "date")
+    if not rapport.empty:
+        rapport["parent_id"] = sel["parent"].to_numpy()
+    return rapport
+
+
 def enfant_ne_avant_un_parent(conn):
     """Enfant né avant la naissance de son père ou de sa mère."""
     df = _parents_enfants(conn)
     sel = df[df["annee_enfant"] < df["annee_parent"]]
     sel = _parents_valeur(sel, lambda r: f"enfant n. {int(r.annee_enfant)}, "
                                          f"{r.role} {r.parent} n. {int(r.annee_parent)}")
-    return _rapport(sel, "Enfant né avant son parent", "dates BIRT / link CHIL", "date")
+    return _rapport_parents(sel, "Enfant né avant son parent", "dates BIRT / link CHIL")
 
 
 def parent_trop_jeune(conn, age=15):
@@ -1070,7 +1164,7 @@ def parent_trop_jeune(conn, age=15):
     sel = df[(ecart >= 0) & (ecart < age)]
     sel = _parents_valeur(sel, lambda r: f"{r.role} {r.parent} de {int(r.annee_enfant - r.annee_parent)}"
                                          f" ans (n. {int(r.annee_parent)}, enfant n. {int(r.annee_enfant)})")
-    return _rapport(sel, f"Parent de moins de {age} ans", "dates BIRT / link CHIL", "date")
+    return _rapport_parents(sel, f"Parent de moins de {age} ans", "dates BIRT / link CHIL")
 
 
 def mere_trop_agee(conn, age=50):
@@ -1079,7 +1173,7 @@ def mere_trop_agee(conn, age=50):
     sel = df[(df["role"] == "épouse") & (df["annee_enfant"] - df["annee_parent"] > age)]
     sel = _parents_valeur(sel, lambda r: f"mère {r.parent} de {int(r.annee_enfant - r.annee_parent)}"
                                          f" ans (n. {int(r.annee_parent)}, enfant n. {int(r.annee_enfant)})")
-    return _rapport(sel, f"Mère de plus de {age} ans", "dates BIRT / link CHIL", "date")
+    return _rapport_parents(sel, f"Mère de plus de {age} ans", "dates BIRT / link CHIL")
 
 
 def pere_trop_age(conn, age=70):
@@ -1088,7 +1182,7 @@ def pere_trop_age(conn, age=70):
     sel = df[(df["role"] == "mari") & (df["annee_enfant"] - df["annee_parent"] > age)]
     sel = _parents_valeur(sel, lambda r: f"père {r.parent} de {int(r.annee_enfant - r.annee_parent)}"
                                          f" ans (n. {int(r.annee_parent)}, enfant n. {int(r.annee_enfant)})")
-    return _rapport(sel, f"Père de plus de {age} ans", "dates BIRT / link CHIL", "date")
+    return _rapport_parents(sel, f"Père de plus de {age} ans", "dates BIRT / link CHIL")
 
 
 def enfant_ne_apres_deces_d_un_parent(conn):
@@ -1097,7 +1191,7 @@ def enfant_ne_apres_deces_d_un_parent(conn):
     sel = df[df["annee_enfant"] > df["deces_parent"] + 1]
     sel = _parents_valeur(sel, lambda r: f"enfant n. {int(r.annee_enfant)}, "
                                          f"{r.role} {r.parent} d. {int(r.deces_parent)}")
-    return _rapport(sel, "Enfant né après le décès d'un parent", "dates DEAT / link CHIL", "date")
+    return _rapport_parents(sel, "Enfant né après le décès d'un parent", "dates DEAT / link CHIL")
 
 
 def bapteme_avant_naissance(conn):
@@ -1374,6 +1468,7 @@ VERIFICATIONS = [
     ("Naissance>Décès", naissance_apres_deces, False),
     ("Âge improbable", age_au_deces_improbable, False),
     ("Noms ~ chiffres", noms_avec_chiffres, False),
+    ("Noms avec numéro de génération", noms_avec_ordinal, False),
     ("Noms de famille @N.N.", noms_famille_bouche_trou, False),
     ("Prénoms @P.N.", prenoms_bouche_trou, False),
     ("Prénoms de remplacement", prenoms_de_remplacement, False),
@@ -1385,6 +1480,7 @@ VERIFICATIONS = [
     ("Noms de famille proches", noms_de_famille_rares_proches_d_un_nom_courant, False),
     ("Sexe contraire au prénom", sexe_contraire_au_prenom, False),
     ("Même nom + naissance", memes_noms_et_naissance_dans_un_arbre, False),
+    ("Homonymes, parents différents", homonymes_de_parents_differents, False),
     ("Dates A OR B", dates_alternatives, False),
     ("Dates juliennes", dates_julien, False),
     ("Dates sans année", dates_sans_annee, False),
@@ -1438,31 +1534,62 @@ VERIFICATIONS = [
 ]
 
 
+ROLES_PARENTS = {"Mère > 50 ans": "mères", "Père > 70 ans": "pères"}
+
+
+def _detail(nom, df):
+    """Pour les vérifications qui comptent des paires (parent, enfant) : combien de parents et
+    d'enfants distincts (« 149 paires, 80 mères, 140 enfants »)."""
+    if "parent_id" not in df.columns:
+        return ""
+    parents = df[["tree_id", "parent_id"]].drop_duplicates().shape[0]
+    enfants = df[["tree_id", "record_id"]].drop_duplicates().shape[0]
+    mot = ROLES_PARENTS.get(nom)
+    if mot is None:
+        mot = "parents"
+    return f"{len(df)} paires, {parents} {mot}, {enfants} enfants"
+
+
 def executer(conn, inclure_ignores=False, verifications=VERIFICATIONS, afficher=print):
     """Lance les vérifications. Renvoie {nom: DataFrame}.
 
     Sans `inclure_ignores`, les lignes des arbres de `ARBRES_IGNORES` sont retirées
-    (sauf pour la vérification des copies, qui sert justement à les repérer)."""
+    (sauf pour la vérification des copies, qui sert justement à les repérer).
+
+    Une vérification qui plante donne un DataFrame vide avec `df.attrs["erreur"]` (le message) ;
+    `df.attrs["detail"]` (texte) précise le compte pour les vérifications par paires."""
     ignores = [] if inclure_ignores else ids_arbres_ignores(conn)
     _CACHE.clear()
     _CACHE["_inclure_ignores"] = inclure_ignores
     resultats = {}
     for nom_onglet, fonction, exempte in verifications:
         afficher(f"Vérification : {nom_onglet} ...")
+        erreur = None
         try:
             df = fonction(conn)
         except Exception as e:
-            afficher(f"Erreur pendant '{nom_onglet}': {e}")
+            erreur = f"{type(e).__name__}: {e}"
+            afficher(f"ERREUR pendant '{nom_onglet}': {erreur}")
             df = _vide()
         if ignores and not exempte and not df.empty:
             df = df[~df["tree_id"].isin(ignores)].reset_index(drop=True)
+        detail = _detail(nom_onglet, df)
+        if "parent_id" in df.columns:
+            df = df.drop(columns="parent_id")
+        df.attrs.clear()
+        if erreur:
+            df.attrs["erreur"] = erreur
+        elif detail:
+            df.attrs["detail"] = detail
         resultats[nom_onglet] = df
-        afficher(f"   -> {len(df)} cas trouvés")
+        afficher("   -> ERREUR, aucun résultat" if erreur else f"   -> {len(df)} cas trouvés"
+                 + (f" ({detail})" if detail else ""))
     _CACHE.clear()
     return resultats
 
 
 def main(argv=None):
+    """Renvoie 0 si toutes les vérifications ont tourné, 1 sinon (le résumé marque « ERREUR »)."""
     parser = argparse.ArgumentParser(description="Trouver les erreurs de saisie.")
     ajouter_option_parquet(parser)
     parser.add_argument("--inclure-ignores", action="store_true",
@@ -1474,8 +1601,12 @@ def main(argv=None):
         supplementaires = tuple(x for x in supplementaires
                                 if (Path(args.parquet) / f"{t(x)}.parquet").is_file())
     with ouvrir_connexion(args.parquet, tables=TABLES_PAR_DEFAUT + supplementaires) as conn:
-        resultats = executer(conn, args.inclure_ignores)
-    resume = [{"verification": nom, "nb_problemes": len(df)} for nom, df in resultats.items()]
+        resultats = executer(conn, args.inclure_ignores, verifications=VERIFICATIONS)
+    echecs = [nom for nom, df in resultats.items() if "erreur" in df.attrs]
+    resume = [{"verification": nom,
+               "nb_problemes": "ERREUR" if "erreur" in df.attrs else len(df),
+               "detail": df.attrs.get("erreur", df.attrs.get("detail", ""))}
+              for nom, df in resultats.items()]
 
     df_resume = pd.DataFrame(resume)
     print("\n" + df_resume.to_string(index=False))
@@ -1486,6 +1617,10 @@ def main(argv=None):
         f.write("\n")
         for nom_onglet, df in resultats.items():
             f.write("\n" + "=" * 50 + "\n")
+            if "erreur" in df.attrs:
+                f.write(f"{nom_onglet} (ERREUR)\n" + "=" * 50 + "\n")
+                f.write(f"La vérification a échoué : {df.attrs['erreur']}\n")
+                continue
             f.write(f"{nom_onglet} ({len(df)} cas)\n")
             f.write("=" * 50 + "\n")
             if df.empty:
@@ -1497,8 +1632,13 @@ def main(argv=None):
                     f.write(f"... {len(df) - MAX_LIGNES_FICHIER} autres cas non écrits\n")
 
     print("\n" + "-" * 50)
+    if echecs:
+        print(f"ÉCHEC : {len(echecs)} vérification(s) ont planté ({', '.join(echecs)}) ; "
+              f"résultats partiels écrits dans {FICHIER_SORTIE}")
+        return 1
     print(f"SUCCÈS : erreurs écrites dans {FICHIER_SORTIE}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

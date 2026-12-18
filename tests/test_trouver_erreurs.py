@@ -222,3 +222,155 @@ def test_notes_et_sources(conn2):
     assert set(te.sources_jamais_citees(conn2)["record_id"]) == {"S2"}
     pairs = te.memes_sources_et_page_dans_deux_arbres(conn2)
     assert len(pairs) == 1 and "1 paires de fiches (1 avec la même date)" in pairs["valeur"].iloc[0]
+
+
+# --- corrections après relecture : intervalles de dates, homonymes, initiales, ordinaux... ---
+
+@pytest.fixture
+def conn3():
+    c = fausse_base.creer()
+    c.executescript("""
+        CREATE TABLE wt_other (o_id TEXT, o_file INTEGER, o_type TEXT, o_gedcom TEXT);
+    """)
+    jour = fausse_base.jour_julien
+    # naissance « 5 MAR 1933 » (jour exact) et décès « 1933 » (toute l'année) : possible
+    _personne(c, "C1")
+    fausse_base._date(c, 1, "C1", "BIRT", 1933, jour1=jour(1933) + 60, jour2=jour(1933) + 60)
+    fausse_base._date(c, 1, "C1", "DEAT", 1933)
+    # naissance en 1935, décès en 1933 : certain
+    _personne(c, "C2")
+    fausse_base._date(c, 1, "C2", "BIRT", 1935)
+    fausse_base._date(c, 1, "C2", "DEAT", 1933)
+    # 1800 -> 1920 (année seule des deux côtés) : peut avoir 119 ans ; 1800 -> 1925 : plus de 120
+    _personne(c, "C3")
+    fausse_base._date(c, 1, "C3", "BIRT", 1800)
+    fausse_base._date(c, 1, "C3", "DEAT", 1920)
+    _personne(c, "C4", givn="Pia")
+    fausse_base._date(c, 1, "C4", "BIRT", 1800)
+    fausse_base._date(c, 1, "C4", "DEAT", 1925)
+    # homonymes : mêmes parents (D1, D2), un sans parent (D3, D4), parents différents (D5, D6)
+    _personne(c, "D1", givn="Luc", surn="Aucoin", naissance=1900, famc="F1")
+    _personne(c, "D2", givn="Luc", surn="Aucoin", naissance=1900, famc="F1")
+    _personne(c, "D3", givn="Eva", surn="Aucoin", naissance=1900, famc="F1")
+    _personne(c, "D4", givn="Eva", surn="Aucoin", naissance=1900)
+    _personne(c, "D5", givn="Ida", surn="Aucoin", naissance=1900, famc="F1")
+    _personne(c, "D6", givn="Ida", surn="Aucoin", naissance=1900, famc="F2")
+    _personne(c, "D7", givn="anonyme", surn="Aucoin", naissance=1900)
+    _personne(c, "D8", givn="anonyme", surn="Aucoin", naissance=1900)
+    # prénoms répétés et initiales
+    _personne(c, "E1", givn="J. J.", surn="Test")
+    _personne(c, "E2", givn="A A", surn="Test")
+    _personne(c, "E3", givn="Marie Marie", surn="Test")
+    # noms avec chiffres
+    _personne(c, "G1", givn="Pierre 2e", surn="Test")
+    _personne(c, "G2", givn="Jean 3ième", surn="Test")
+    _personne(c, "G3", givn="John 1st", surn="Test")
+    _personne(c, "G4", givn="Paul 1933", surn="Test")
+    _personne(c, "G5", givn="Luc 2e 1900", surn="Test")
+    # dates : année à deux chiffres, avec ??, jour et mois seuls
+    _personne(c, "H1", gedcom="1 BIRT\n2 DATE 5 JAN 19\n")
+    _personne(c, "H2", gedcom="1 BIRT\n2 DATE 16 MAY 19??\n")
+    _personne(c, "H3", gedcom="1 BIRT\n2 DATE 12 MAR\n")
+    # même événement : ABT 1800 / 1800 ne diffèrent pas ; 1800 / 1801 oui
+    _personne(c, "H4", gedcom="1 BAPM\n2 DATE ABT 1800\n1 BAPM\n2 DATE 1800\n")
+    _personne(c, "H5", gedcom="1 BAPM\n2 DATE 1800\n1 BAPM\n2 DATE BEF 1801\n")
+    # lieux avec annotation que seule `nettoyer_lieu` voit
+    _personne(c, "H6", gedcom="1 BIRT\n2 PLAC Il était charpentier, Québec\n")
+    _personne(c, "H7", gedcom="1 DEAT\n2 PLAC décédée de la variole, Québec\n")
+    _personne(c, "H8", gedcom="1 BIRT\n2 PLAC ?, , , Meteghan\n")
+    _personne(c, "H9", gedcom="1 BIRT\n2 PLAC Meteghan, Digby\n")
+    # sexe contraire au prénom (seuil bas)
+    for i in range(10):
+        _personne(c, f"S{i}", givn="Jean", surn="Test")
+        _personne(c, f"T{i}", sexe="F", givn="Marie", surn="Test")
+        _personne(c, f"U{i}", givn="Joseph", surn="Test")
+    _personne(c, "X1", sexe="F", givn="Jean", surn="Test")            # normal : prénom de femme en anglais
+    _personne(c, "X2", sexe="M", givn="Marie Joseph", surn="Test")   # normal : nom composé
+    _personne(c, "X3", sexe="M", givn="Marie", surn="Test")          # à voir
+    _personne(c, "X4", sexe="F", givn="Joseph", surn="Test")         # à voir
+    c.execute("INSERT INTO wt_places VALUES (1, 1, 'Convent')")
+    c.execute("INSERT INTO wt_places VALUES (2, 1, 'Couvent Sainte-Anne')")
+    c.commit()
+    yield c
+    c.close()
+
+
+def test_naissance_et_deces_en_intervalle(conn3):
+    assert _ids(te.naissance_apres_deces(conn3)) == {"C2"}
+    assert "C3" not in _ids(te.age_au_deces_improbable(conn3))
+    assert "C4" in _ids(te.age_au_deces_improbable(conn3))
+
+
+def test_homonymes(conn3):
+    doublons = te.memes_noms_et_naissance_dans_un_arbre(conn3)
+    assert _ids(doublons) == {"D1", "D3"}                 # mêmes parents ; un sans parent
+    assert "[mêmes parents]" in doublons.set_index("record_id").loc["D1", "valeur"]
+    assert _ids(te.homonymes_de_parents_differents(conn3)) == {"D5"}   # D7/D8 : « anonyme », écartés
+
+
+def test_noms_repetes_et_chiffres(conn3):
+    assert _ids(te.prenoms_repetes(conn3)) == {"E3"}          # « J. J. » et « A A » : initiales
+    assert _ids(te.noms_avec_chiffres(conn3)) == {"G4", "G5"}
+    assert _ids(te.noms_avec_ordinal(conn3)) == {"G1", "G2", "G3"}
+
+
+def test_dates_a_annee_tronquee(conn3):
+    assert _ids(te.dates_sans_annee(conn3)) >= {"H3"}
+    assert not {"H1", "H2"} & _ids(te.dates_sans_annee(conn3))
+    assert {"H1", "H2"} <= _ids(te.dates_illisibles_autres(conn3))
+    assert "H3" not in _ids(te.dates_illisibles_autres(conn3))
+
+
+def test_meme_evenement_sans_qualificatif(conn3):
+    assert _ids(te.meme_evenement_deux_fois(conn3)) == {"H5"}
+
+
+def test_lieux_annotation_comme_le_chargeur(conn3):
+    assert _ids(te.lieux_avec_annotation(conn3)) == {"H6", "H7"}
+
+
+def test_grands_lieux_sans_accents():
+    assert te._est_grand_lieu("Etats-Unis") and te._est_grand_lieu("États-Unis")
+    assert te._est_grand_lieu("Comté de Digby") and te._est_grand_lieu("Digby County")
+    assert not te._est_grand_lieu("Meteghan")
+
+
+def test_sexe_contraire_usage_normal_ecarte(conn3):
+    df = te.sexe_contraire_au_prenom(conn3, minimum=10, part=0.75)
+    assert {"X3", "X4"} <= _ids(df)
+    assert not {"X1", "X2"} & _ids(df)
+
+
+def test_institutions_sans_convent(conn3):
+    assert set(te.lieux_institutions(conn3)["record_id"]) == {2}
+
+
+def test_paires_parents_et_enfants_comptees(conn):
+    res = te.executer(conn, verifications=[v for v in te.VERIFICATIONS if v[0] == "Mère > 50 ans"],
+                      afficher=lambda *a: None)
+    df = res["Mère > 50 ans"]
+    assert "parent_id" not in df.columns
+    assert df.attrs["detail"].startswith(f"{len(df)} paires, ")
+    assert "mères" in df.attrs["detail"] and "enfants" in df.attrs["detail"]
+
+
+def test_une_verification_qui_plante_fait_echouer_main(conn, tmp_path, monkeypatch, capsys):
+    from contextlib import contextmanager
+
+    def plante(conn):
+        raise RuntimeError("table absente")
+
+    @contextmanager
+    def fausse_connexion(*args, **kwargs):
+        yield conn
+
+    monkeypatch.setattr(te, "VERIFICATIONS", [("Plante", plante, False),
+                                             ("Prénoms vides", te.prenoms_vides, False)])
+    monkeypatch.setattr(te, "ouvrir_connexion", fausse_connexion)
+    monkeypatch.chdir(tmp_path)
+    assert te.main([]) == 1
+    sortie = capsys.readouterr().out
+    assert "ERREUR" in sortie and "SUCCÈS" not in sortie
+    assert "table absente" in (tmp_path / te.FICHIER_SORTIE).read_text(encoding="utf-8")
+    monkeypatch.setattr(te, "VERIFICATIONS", [("Prénoms vides", te.prenoms_vides, False)])
+    assert te.main([]) == 0

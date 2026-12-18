@@ -25,7 +25,8 @@ CREATE TABLE wt_name (n_file INTEGER, n_id TEXT, n_num INTEGER, n_type TEXT,
 CREATE TABLE wt_families (f_id TEXT, f_file INTEGER, f_husb TEXT, f_wife TEXT, f_gedcom TEXT);
 CREATE TABLE wt_link (l_file INTEGER, l_from TEXT, l_type TEXT, l_to TEXT);
 CREATE TABLE wt_dates (d_file INTEGER, d_gid TEXT, d_fact TEXT, d_year INTEGER,
-                       d_mon INTEGER, d_day INTEGER, d_julianday1 INTEGER);
+                       d_mon INTEGER, d_day INTEGER, d_julianday1 INTEGER,
+                       d_julianday2 INTEGER);
 CREATE TABLE wt_places (p_id INTEGER, p_file INTEGER, p_place TEXT);
 CREATE TABLE wt_sources (s_id TEXT, s_file INTEGER, s_name TEXT, s_gedcom TEXT);
 """
@@ -64,9 +65,13 @@ def jour_julien(annee: int) -> int:
     return int((annee + 4712) * 365.25)
 
 
-def _date(conn, arbre, gid, fait, annee):
-    conn.execute("INSERT INTO wt_dates VALUES (?, ?, ?, ?, 0, 0, ?)",
-                 (arbre, gid, fait, annee, jour_julien(annee)))
+def _date(conn, arbre, gid, fait, annee, jour1=None, jour2=None):
+    """Date « année seule » : elle couvre toute l'année (jour 2 = 31 décembre). `jour1` / `jour2`
+    permettent une date plus précise (« 5 MAR 1933 » : jour1 = jour2)."""
+    jour1 = jour_julien(annee) if jour1 is None else jour1
+    jour2 = jour_julien(annee) + 364 if jour2 is None else jour2
+    conn.execute("INSERT INTO wt_dates VALUES (?, ?, ?, ?, 0, 0, ?, ?)",
+                 (arbre, gid, fait, annee, jour1, jour2))
 
 
 def creer(arbre: int = 1) -> sqlite3.Connection:
