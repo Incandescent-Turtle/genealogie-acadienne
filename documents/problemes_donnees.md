@@ -473,7 +473,7 @@ résumé du script donne aussi les parents et les enfants distincts (colonne `de
 | Parent de moins de 15 ans à la naissance (dont 62 de moins de 12 ans) | 101 | 63 parents, 94 enfants | Parent < 15 ans |
 | Mère de plus de 50 ans | 149 | 80 mères, 149 enfants | Mère > 50 ans |
 | Père de plus de 70 ans | 53 | 26 pères, 53 enfants | Père > 70 ans |
-| Enfant né plus d'un an après le décès d'un parent (60 pères, 57 mères) | 117 | 52 parents, 115 enfants | Enfant après décès parent |
+| Enfant né plus d'un an après le décès d'un parent (60 paires avec le père, 57 avec la mère) | 117 | 52 parents, 115 enfants | Enfant après décès parent |
 
 Les autres vérifications comptent des personnes :
 
