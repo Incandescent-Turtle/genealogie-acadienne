@@ -43,6 +43,7 @@ import pandas as pd
 from ..commun.dates import analyser_date
 from ..commun.lieux import date_bapteme, nettoyer_lieu
 from ..commun.noms import NOMS_INCONNUS, PRENOMS_INCONNUS, normaliser, normaliser_nom
+from ..commun.variantes import NiveauNom, comparer_noms
 from ..donnees.db import run_query, t
 from ..donnees.noms import ARBRES_IGNORES, ids_arbres_ignores
 from ..donnees.source_parquet import (
@@ -413,10 +414,9 @@ def _est_bouche_trou(texte):
                            or normaliser_nom(brut) == "")
 
 
-def _groupes_homonymes(conn):
-    """Tous les groupes de fiches de même nom normalisé et même année de naissance dans un arbre
-    (noms bouche-trou écartés). Une ligne par groupe : tree_id, nom, annee, ids, famc (liste),
-    `memes_parents` (deux fiches au moins ont le même FAMC), `sans_parents` (une fiche au moins n'en a pas)."""
+def _noms_naissance_parents(conn):
+    """Une ligne par (fiche, FAMC) : tree_id, record_id, nom, n_givn, n_surn, nom_norm, annee, famc
+    (noms bouche-trou et fiches sans naissance écartés)."""
     noms = run_query(
         f"SELECT n_file AS tree_id, n_id AS record_id, n_num, "
         f"TRIM(REPLACE(n_full, '/', '')) AS nom, n_givn, n_surn FROM `{t('name')}` "
@@ -432,7 +432,14 @@ def _groupes_homonymes(conn):
     df = noms.merge(naiss, on=["tree_id", "record_id"])
     famc = run_query(f"SELECT l_file AS tree_id, l_from AS record_id, l_to AS famc "
                      f"FROM `{t('link')}` WHERE l_type = 'FAMC'", conn=conn)
-    df = df.merge(famc, on=["tree_id", "record_id"], how="left")
+    return df.merge(famc, on=["tree_id", "record_id"], how="left")
+
+
+def _groupes_homonymes(conn):
+    """Tous les groupes de fiches de même nom normalisé et même année de naissance dans un arbre
+    (noms bouche-trou écartés). Une ligne par groupe : tree_id, nom, annee, ids, famc (liste),
+    `memes_parents` (deux fiches au moins ont le même FAMC), `sans_parents` (une fiche au moins n'en a pas)."""
+    df = _noms_naissance_parents(conn)
     lignes = []
     for (arbre, nom, annee), g in df.groupby(["tree_id", "nom_norm", "annee"]):
         if len(g) < 2:
@@ -473,6 +480,40 @@ def homonymes_de_parents_differents(conn):
     g = _groupes_homonymes(conn)
     return _rapport_homonymes(g[~g["memes_parents"] & ~g["sans_parents"]],
                               "Homonymes de même naissance, parents différents (information)")
+
+
+def memes_noms_variantes_et_naissance_dans_un_arbre(conn, niveau_min=NiveauNom.SOUS_ENSEMBLE):
+    """Comme `memes_noms_et_naissance_dans_un_arbre`, mais pour les noms DIFFÉRENTS qui sont le
+    même nom à leurs variantes près (`variantes.comparer_noms`, niveau global d'au moins
+    `niveau_min` : Elise / Élisabeth, Marie Doucet / Marie Anne Doucet) : même année de naissance
+    dans un arbre, et les fiches ont le même parent (FAMC) ou l'une n'en a pas. Une ligne par
+    paire ; les noms identiques restent dans la vérification exacte (les deux sont disjointes)."""
+    df = _noms_naissance_parents(conn)
+    lignes = []
+    for (arbre, annee), g in df.groupby(["tree_id", "annee"]):
+        fiches = {}
+        for r in g.itertuples():
+            f = fiches.setdefault(r.record_id, {"nom": r.nom, "norm": r.nom_norm, "surn": r.n_surn,
+                                                "famc": set()})
+            if isinstance(r.famc, str):
+                f["famc"].add(r.famc)
+        ids = sorted(fiches)
+        for i, x in enumerate(ids):
+            for y in ids[i + 1:]:
+                fx, fy = fiches[x], fiches[y]
+                if fx["norm"] == fy["norm"]:
+                    continue
+                niveau = comparer_noms(fx["nom"], fx["surn"], fy["nom"], fy["surn"]).niveau
+                memes = bool(fx["famc"] & fy["famc"])
+                sans = not fx["famc"] or not fy["famc"]
+                if niveau >= niveau_min and (memes or sans):
+                    lignes.append({"tree_id": arbre, "record_id": x,
+                                   "nom": f"{fx['norm']} ~ {fy['norm']} ({niveau.name})",
+                                   "annee": annee, "ids": [x, y],
+                                   "memes_parents": memes, "sans_parents": sans})
+    g = pd.DataFrame(lignes, columns=["tree_id", "record_id", "nom", "annee", "ids",
+                                      "memes_parents", "sans_parents"])
+    return _rapport_homonymes(g, "Même naissance dans un arbre, noms variantes")
 
 
 def _noms(conn):
@@ -1399,19 +1440,52 @@ def _titres_sources(conn):
     return _memo(conn, "titres_sources", calculer)
 
 
-def memes_sources_et_page_dans_deux_arbres(conn):
-    """Personnes de deux arbres différents qui citent le même titre de source, la même PAGE et le même
-    fait (naissance, baptême, décès, inhumation, mariage). Une ligne par (titre, page, fait) : bonne
-    preuve que les deux fiches parlent du même événement (information)."""
+FAITS_PAR_PERSONNE = ("BIRT", "BAPM", "DEAT", "BURI")   # faits des fiches individuelles
+
+
+def _citations_comparables(conn, faits=("BIRT", "BAPM", "DEAT", "BURI", "MARR")):
+    """Citations de `faits` ayant une PAGE, avec le titre de la source et la page normalisés
+    (minuscules, espaces simples), sans les arbres écartés ni les titres vides. Une ligne par
+    (titre, page, fait, arbre, fiche)."""
     cit = _citations(conn)
-    cit = cit[cit["page"].notna() & cit["fait"].isin(["BIRT", "BAPM", "DEAT", "BURI", "MARR"])
+    cit = cit[cit["page"].notna() & cit["fait"].isin(list(faits))
               & ~cit["tree_id"].isin(_arbres_ecartes(conn))].copy()
     titres = _titres_sources(conn)
     cit = cit.merge(titres, on=["tree_id", "source"])
     cit["titre"] = cit["titre"].str.casefold().str.split().str.join(" ")
     cit["page"] = cit["page"].str.casefold().str.split().str.join(" ")
     cit = cit[(cit["titre"].str.count(r"[^\W\d_]") >= 10) & (cit["page"] != "")]   # titres vides écartés
-    cit = cit.drop_duplicates(["titre", "page", "fait", "tree_id", "record_id"])
+    return cit.drop_duplicates(["titre", "page", "fait", "tree_id", "record_id"])
+
+
+def paires_meme_citation(conn, memes_arbres=False):
+    """Paires de personnes dont les fiches citent le même titre de source et la même PAGE pour le
+    même fait (naissance, baptême, décès, inhumation) avec la même date : même événement.
+    Une ligne par paire non ordonnée : `tree_id_a`, `record_id_a`, `tree_id_b`, `record_id_b`
+    (clés triées), `fait`, `titre`, `page`, `date`. Par défaut seulement entre arbres différents ;
+    avec `memes_arbres=True` aussi dans un même arbre. Les arbres de `ARBRES_IGNORES` sont exclus."""
+    cit = _citations_comparables(conn, FAITS_PAR_PERSONNE)
+    cit = cit[cit["date"].notna()].copy()
+    cit["date"] = cit["date"].str.upper().str.split().str.join(" ")
+    cit = cit[cit["date"] != ""]
+    lignes = []
+    for (titre, page, fait, date), g in cit.groupby(["titre", "page", "fait", "date"]):
+        cles = sorted(zip(g["tree_id"], g["record_id"]))
+        for i, x in enumerate(cles):
+            for y in cles[i + 1:]:
+                if memes_arbres or x[0] != y[0]:
+                    lignes.append({"tree_id_a": x[0], "record_id_a": x[1], "tree_id_b": y[0],
+                                   "record_id_b": y[1], "fait": fait, "titre": titre,
+                                   "page": page, "date": date})
+    colonnes = ["tree_id_a", "record_id_a", "tree_id_b", "record_id_b", "fait", "titre", "page", "date"]
+    return pd.DataFrame(lignes, columns=colonnes)
+
+
+def memes_sources_et_page_dans_deux_arbres(conn):
+    """Personnes de deux arbres différents qui citent le même titre de source, la même PAGE et le même
+    fait (naissance, baptême, décès, inhumation, mariage). Une ligne par (titre, page, fait) : bonne
+    preuve que les deux fiches parlent du même événement (information)."""
+    cit = _citations_comparables(conn)
     lignes = []
     for (titre, page, fait), g in cit.groupby(["titre", "page", "fait"]):
         k = g["tree_id"].nunique()

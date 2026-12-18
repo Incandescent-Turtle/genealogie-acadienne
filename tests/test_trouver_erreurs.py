@@ -374,3 +374,40 @@ def test_une_verification_qui_plante_fait_echouer_main(conn, tmp_path, monkeypat
     assert "table absente" in (tmp_path / te.FICHIER_SORTIE).read_text(encoding="utf-8")
     monkeypatch.setattr(te, "VERIFICATIONS", [("Prénoms vides", te.prenoms_vides, False)])
     assert te.main([]) == 0
+
+
+def test_paires_meme_citation():
+    c = fausse_base.creer()
+    c.execute("INSERT INTO wt_gedcom VALUES (2, 'AUTRE')")
+    cit = "1 BIRT\n2 DATE 1 JAN 1800\n2 SOUR @S1@\n3 PAGE p. 12\n"
+    _personne(c, "A", gedcom=cit)
+    _personne(c, "B", gedcom=cit, arbre=2)
+    _personne(c, "C", gedcom=cit)                                        # même arbre que A
+    _personne(c, "D", gedcom=cit.replace("1 JAN", "2 JAN"), arbre=2)     # autre date
+    _personne(c, "E", gedcom=cit.replace("p. 12", "p. 13"), arbre=2)     # autre page
+    for arbre in (1, 2):
+        c.execute("INSERT INTO wt_sources VALUES ('S1', ?, 'Registre inventé de Valbidon', '')", (arbre,))
+    c.commit()
+    entre = te.paires_meme_citation(c)
+    assert {(r.record_id_a, r.record_id_b) for r in entre.itertuples()} == {("A", "B"), ("C", "B")}
+    toutes = te.paires_meme_citation(c, memes_arbres=True)
+    assert {(r.record_id_a, r.record_id_b) for r in toutes.itertuples()} == {
+        ("A", "B"), ("C", "B"), ("A", "C")}
+    assert set(toutes["fait"]) == {"BIRT"}
+    c.close()
+
+
+def test_homonymes_variantes(conn3):
+    c = conn3
+    _personne(c, "V1", givn="Elise", surn="Melanson", naissance=1910, famc="FV")
+    _personne(c, "V2", givn="Elizabeth", surn="Melanson", naissance=1910, famc="FV")
+    _personne(c, "V3", givn="Elise", surn="Melanson", naissance=1910, famc="FV")   # identique à V1
+    _personne(c, "V4", givn="Marie Anne", surn="Melanson", naissance=1910, famc="FV")
+    _personne(c, "V5", givn="Marie Louise", surn="Melanson", naissance=1910, famc="FV")
+    r = te.memes_noms_variantes_et_naissance_dans_un_arbre(c)
+    paires = {tuple(v.split(" : ")[1].split(" [")[0].split(", ")) for v in r["valeur"]}
+    assert ("V1", "V2") in paires and ("V2", "V3") in paires
+    assert ("V1", "V3") not in paires                      # noms identiques : vérification exacte
+    assert not any(p for p in paires if "V4" in p and "V5" in p)   # partiel : pas un doublon
+    # la vérification exacte ne change pas
+    assert _ids(te.memes_noms_et_naissance_dans_un_arbre(c)) >= {"D1", "D3", "V1"}
