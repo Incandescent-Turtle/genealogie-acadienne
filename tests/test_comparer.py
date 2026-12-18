@@ -119,8 +119,8 @@ def test_comparer_groupe_ligne_de_base():
 # --- variantes=True : proches comparés à leurs variantes de nom près --------------
 
 @pytest.mark.parametrize("nom_a, nom_b, verdict", [
-    ("J. Ernest Thimot", "Ernest Thimot", "communs"),
-    ("Elizabeth Melanson", "Elise Melanson", "communs"),
+    ("J. Ernest Arseneau", "Ernest Arseneau", "communs"),
+    ("Elizabeth Gaudet", "Elise Gaudet", "communs"),
     ("Marie Anne Doucet", "Marie Louise Doucet", "aucun_commun"),
 ])
 def test_ascendants_variantes(nom_a, nom_b, verdict):
@@ -130,16 +130,16 @@ def test_ascendants_variantes(nom_a, nom_b, verdict):
 
 
 def test_ascendants_defaut_inchange():
-    a = personne(parents=[proche("Ernest Thimot")])
-    b = personne(tree_id=2, parents=[proche("J. Ernest Thimot")])
+    a = personne(parents=[proche("Ernest Arseneau")])
+    b = personne(tree_id=2, parents=[proche("J. Ernest Arseneau")])
     assert cp.comparer_ascendants(a, b)["verdict"] == "aucun_commun"
     assert cp.comparer_ascendants(a, b, variantes=False) == cp.comparer_ascendants(a, b)
 
 
 def test_descendants_et_mariage_variantes():
-    a = personne(enfants=[proche("Elizabeth Melanson")], mariages=[mariage("Ernest Thimot", 1725)])
-    b = personne(tree_id=2, enfants=[proche("Elise Melanson")],
-                 mariages=[mariage("J. Ernest Thimot", 1725)])
+    a = personne(enfants=[proche("Elizabeth Gaudet")], mariages=[mariage("Ernest Arseneau", 1725)])
+    b = personne(tree_id=2, enfants=[proche("Elise Gaudet")],
+                 mariages=[mariage("J. Ernest Arseneau", 1725)])
     assert cp.comparer_descendants(a, b)["verdict"] == "aucun_commun"
     assert cp.comparer_descendants(a, b, variantes=True)["verdict"] == "communs"
     assert cp.comparer_mariage(a, b)["verdict"] == "autre_conjoint"
@@ -147,8 +147,8 @@ def test_descendants_et_mariage_variantes():
 
 
 def test_comparer_variantes_compte_les_proches():
-    a = personne(parents=[proche("Ernest Thimot")])
-    b = personne(tree_id=2, parents=[proche("J. Ernest Thimot")])
+    a = personne(parents=[proche("Ernest Arseneau")])
+    b = personne(tree_id=2, parents=[proche("J. Ernest Arseneau")])
     assert "ascendants" not in criteres_concordants(comparer(a, b))
     assert "ascendants" in criteres_concordants(comparer(a, b, variantes=True))
 
@@ -160,9 +160,9 @@ PAIRES = [
           mariages=[mariage("Marie ?", 1725)]),
      dict(parents=[proche("Pierre")], enfants=[proche("? Doucet")],
           mariages=[mariage("Marie ?", 1725)])),
-    (dict(parents=[proche("Ernest Thimot"), proche("Anne Leger")],
-          enfants=[proche("Elizabeth Melanson")], mariages=[mariage("Marie Leger", 1700)]),
-     dict(parents=[proche("Ernest Thimot")], enfants=[proche("Elise Melanson")],
+    (dict(parents=[proche("Ernest Arseneau"), proche("Anne Leger")],
+          enfants=[proche("Elizabeth Gaudet")], mariages=[mariage("Marie Leger", 1700)]),
+     dict(parents=[proche("Ernest Arseneau")], enfants=[proche("Elise Gaudet")],
           mariages=[mariage("Marie Leger", 1702), mariage(None, 1710)])),
     (dict(parents=[], enfants=[], mariages=[]), dict(parents=[proche("N.N. Doucet")])),
 ]
@@ -194,13 +194,13 @@ def test_proches_identiques_d_une_seule_forme_concordent_en_mode_variantes():
 
 
 def test_proche_partage_compte_une_fois():
-    a = personne(parents=[proche("Ernest Thimot"), proche("Marie Leger")])
-    b = personne(tree_id=2, parents=[proche("Ernest Thimot"), proche("Mary Leger")])
+    a = personne(parents=[proche("Ernest Arseneau"), proche("Marie Leger")])
+    b = personne(tree_id=2, parents=[proche("Ernest Arseneau"), proche("Mary Leger")])
     r = cp.comparer_ascendants(a, b, variantes=True)
     assert r["n_communs"] == 2 and len(r["communs"]) == 2
     # un seul proche des deux côtés, avec deux graphies
-    a = personne(parents=[proche("Ernest Thimot")])
-    b = personne(tree_id=2, parents=[proche("J. Ernest Thimot")])
+    a = personne(parents=[proche("Ernest Arseneau")])
+    b = personne(tree_id=2, parents=[proche("J. Ernest Arseneau")])
     assert cp.comparer_ascendants(a, b, variantes=True)["n_communs"] == 1
     assert cp.comparer_ascendants(b, a, variantes=True)["n_communs"] == 1
 

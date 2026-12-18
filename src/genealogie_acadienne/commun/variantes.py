@@ -437,7 +437,7 @@ def comparer_noms(nom_a: str | None, nom_famille_a: str | None,
     « Marie Anne » / « Anne Marie » (autre ordre) est VARIANTE. Sinon, les prénoms (alias « dit » compris) et les noms
     de famille (variantes de graphie, parenthèses, « dit » compris) sont comparés à part et le
     niveau global est le plus faible des deux. Une initiale est un prénom que l'autre
-    côté n'a pas (« J. Ernest Thimot » ~ « Ernest Thimot » : SOUS_ENSEMBLE) ; elle ne sert jamais à
+    côté n'a pas (« J. Ernest Arseneau » ~ « Ernest Arseneau » : SOUS_ENSEMBLE) ; elle ne sert jamais à
     rapprocher un prénom qui commence par cette lettre. Sans prénoms ou sans nom de famille connus de part et
     d'autre : AUCUN.
 

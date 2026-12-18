@@ -159,8 +159,8 @@ def test_titres_pas_des_cles():
 
 
 def test_elise_est_une_variante_d_elisabeth():
-    assert (cles_prenoms("Elise Melanson", "Melanson")
-            == cles_prenoms("Elizabeth Melanson", "Melanson"))
+    assert (cles_prenoms("Elise Gaudet", "Gaudet")
+            == cles_prenoms("Elizabeth Gaudet", "Gaudet"))
 
 
 def test_meme_nom_variante_regle_du_sous_ensemble():
@@ -220,7 +220,7 @@ def test_pas_de_chaine_harry():
 
 def test_variante_directe():
     assert niveau("Marie Doucet", "Mary Doucet") == N.VARIANTE
-    assert niveau("Elise Melanson", "Élisabeth Melanson") == N.VARIANTE
+    assert niveau("Elise Gaudet", "Élisabeth Gaudet") == N.VARIANTE
     assert niveau("Jean Doucet", "John Doucette") == N.VARIANTE   # nom : Doucet ~ Doucette
 
 
@@ -251,10 +251,10 @@ def test_noms_dit():
 
 
 def test_initiales_et_composes():
-    r = comparer_noms("J. Ernest Thimot", None, "Ernest Thimot", None)
+    r = comparer_noms("J. Ernest Arseneau", None, "Ernest Arseneau", None)
     assert (r.prenoms, r.noms_famille, r.niveau) == (N.SOUS_ENSEMBLE, N.IDENTIQUE, N.SOUS_ENSEMBLE)
-    assert niveau("J. Ernest Thimot", "Jean Ernest Thimot") == N.SOUS_ENSEMBLE   # J. ne vaut pas Jean
-    assert niveau("J. Ernest Thimot", "j ernest thimot") == N.IDENTIQUE
+    assert niveau("J. Ernest Arseneau", "Jean Ernest Arseneau") == N.SOUS_ENSEMBLE   # J. ne vaut pas Jean
+    assert niveau("J. Ernest Arseneau", "j ernest arseneau") == N.IDENTIQUE
     r = comparer_noms("Marie Anne Doucet", None, "Anne Marie Doucet", None)
     assert (r.prenoms, r.niveau) == (N.VARIANTE, N.VARIANTE)
     assert niveau("Jean-Baptiste Doucet", "Jean Baptiste Doucet") == N.IDENTIQUE
